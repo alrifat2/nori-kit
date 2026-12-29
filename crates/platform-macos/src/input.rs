@@ -1,0 +1,53 @@
+use nori_core::drag::DragSample;
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{
+    NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardNameDrag, NSPasteboardTypeFileURL,
+    NSScreen,
+};
+use objc2_foundation::{NSNumber, NSPointInRect, ns_string};
+
+fn drag_pasteboard() -> Retained<NSPasteboard> {
+    NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag })
+}
+
+pub fn drag_sample() -> DragSample {
+    DragSample {
+        button_down: NSEvent::pressedMouseButtons() & 1 != 0,
+        option_down: NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option),
+        pasteboard_change_count: drag_pasteboard().changeCount(),
+    }
+}
+
+pub fn drag_has_files() -> bool {
+    drag_pasteboard()
+        .types()
+        .is_some_and(|types| types.containsObject(unsafe { NSPasteboardTypeFileURL }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CursorPosition {
+    pub display_id: u32,
+    pub x: f64,
+    pub y: f64,
+}
+
+pub fn cursor_position() -> Option<CursorPosition> {
+    let mtm = MainThreadMarker::new()?;
+    let mouse = NSEvent::mouseLocation();
+    let screen = NSScreen::screens(mtm)
+        .iter()
+        .find(|screen| NSPointInRect(mouse, screen.frame()))
+        .or_else(|| NSScreen::mainScreen(mtm))?;
+    let display_id = screen
+        .deviceDescription()
+        .objectForKey(ns_string!("NSScreenNumber"))?
+        .downcast::<NSNumber>()
+        .ok()?
+        .unsignedIntValue();
+    let frame = screen.frame();
+    Some(CursorPosition {
+        display_id,
+        x: mouse.x - frame.origin.x,
+        y: frame.origin.y + frame.size.height - mouse.y,
+    })
+}

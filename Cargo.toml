@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/platform-macos", "crates/ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+nori-core = { path = "crates/core" }
+nori-platform-macos = { path = "crates/platform-macos" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-app-kit = "=0.3.2"
+objc2-foundation = "=0.3.2"
+block2 = "0.6"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
