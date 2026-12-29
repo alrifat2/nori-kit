@@ -16,6 +16,8 @@ harness = false
 [dependencies]
 nori-core.workspace = true
 nori-platform-macos.workspace = true
+nori-tools-images.workspace = true
+futures.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit"] }
 

@@ -1,35 +1,38 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Bounds, Context, EventEmitter, ExternalPaths, FileDropEvent, FontWeight, MouseMoveEvent,
-    PathBuilder, Pixels, Point, Render, SharedString, Window, canvas, div, linear_color_stop,
-    linear_gradient, point, prelude::*, px, rgba, svg,
+    AnyElement, Bounds, ClickEvent, Context, EventEmitter, ExternalPaths, FileDropEvent,
+    FontWeight, MouseMoveEvent, PathBuilder, Pixels, Point, Render, SharedString, Window, canvas,
+    div, linear_color_stop, linear_gradient, point, prelude::*, px, rgba, svg,
 };
 use nori_core::geometry::{Ring, offset_at};
 
-const ARC_STEPS: usize = 32;
+use crate::items::{RingAction, RingItem};
+
+const ARC_STEPS: usize = 64;
 const ICON_SIZE: f32 = 22.0;
 const HUB_GAP: f32 = 4.0;
-
-#[derive(Debug, Clone)]
-pub struct RingItem {
-    pub label: SharedString,
-    pub icon: &'static [u8],
-}
+const GLYPH_WIDTH: f32 = 60.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RingDrop {
-    pub label: Option<SharedString>,
-    pub paths: Vec<PathBuf>,
+pub enum RingEvent {
+    Dropped {
+        action: RingAction,
+        paths: Vec<PathBuf>,
+    },
+    Picked(RingAction),
+    HubClicked,
 }
 
 pub struct RingView {
     ring: Ring,
     items: Vec<RingItem>,
+    status: Option<SharedString>,
+    pointer: Option<Point<Pixels>>,
     selected: Option<usize>,
 }
 
-impl EventEmitter<RingDrop> for RingView {}
+impl EventEmitter<RingEvent> for RingView {}
 
 impl RingView {
     pub fn new(inner_radius: f32, outer_radius: f32, items: Vec<RingItem>) -> Self {
@@ -40,12 +43,48 @@ impl RingView {
                 slices: items.len(),
             },
             items,
+            status: None,
+            pointer: None,
             selected: None,
         }
     }
 
     pub fn selected(&self) -> Option<usize> {
         self.selected
+    }
+
+    pub fn items(&self) -> &[RingItem] {
+        &self.items
+    }
+
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    pub fn is_hovered(&self) -> bool {
+        self.pointer.is_some()
+    }
+
+    pub fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.status = Some(status.into());
+        cx.notify();
+    }
+
+    pub fn show(
+        &mut self,
+        items: Vec<RingItem>,
+        status: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ring.slices = items.len();
+        self.items = items;
+        self.selected = self.pointer.and_then(|pointer| self.slice_at(pointer));
+        self.set_status(status, cx);
+    }
+
+    fn point_at(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        self.pointer = pointer;
+        self.select(pointer.and_then(|pointer| self.slice_at(pointer)), cx);
     }
 
     fn select(&mut self, slice: Option<usize>, cx: &mut Context<Self>) {
@@ -62,15 +101,29 @@ impl RingView {
     }
 
     fn mouse_moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.select(self.slice_at(event.position), cx);
+        self.point_at(Some(event.position), cx);
     }
 
     fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        self.select(self.slice_at(window.mouse_position()), cx);
-        cx.emit(RingDrop {
-            label: self.selected.map(|slice| self.items[slice].label.clone()),
-            paths: paths.paths().to_vec(),
-        });
+        self.point_at(Some(window.mouse_position()), cx);
+        if let Some(slice) = self.selected {
+            cx.emit(RingEvent::Dropped {
+                action: self.items[slice].action,
+                paths: paths.paths().to_vec(),
+            });
+        }
+    }
+
+    fn clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let position = window.mouse_position();
+        self.point_at(Some(position), cx);
+        let radius = self.ring.outer_radius;
+        let distance = (position.x.as_f32() - radius).hypot(position.y.as_f32() - radius);
+        if let Some(slice) = self.selected {
+            cx.emit(RingEvent::Picked(self.items[slice].action));
+        } else if distance < self.ring.inner_radius {
+            cx.emit(RingEvent::HubClicked);
+        }
     }
 }
 
@@ -138,16 +191,33 @@ impl Render for RingView {
             } else {
                 rgba(0xffffffb3)
             };
-            svg()
-                .data(item.icon)
+            let glyph: AnyElement = match item.icon {
+                Some(icon) => svg()
+                    .data(icon)
+                    .size(px(ICON_SIZE))
+                    .text_color(color)
+                    .into_any_element(),
+                None => div()
+                    .text_color(color)
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(item.label.clone())
+                    .into_any_element(),
+            };
+            div()
                 .absolute()
-                .left(px(radius + dx - ICON_SIZE / 2.0))
+                .left(px(radius + dx - GLYPH_WIDTH / 2.0))
                 .top(px(radius + dy - ICON_SIZE / 2.0))
-                .size(px(ICON_SIZE))
-                .text_color(color)
+                .w(px(GLYPH_WIDTH))
+                .h(px(ICON_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph)
         });
         let hub = circle(radius, ring.inner_radius)
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
             .text_center()
@@ -158,7 +228,14 @@ impl Render for RingView {
             .text_color(rgba(0xffffffe6))
             .text_size(px(13.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .children(selected.map(|slice| self.items[slice].label.clone()));
+            .children(selected.map(|slice| self.items[slice].label.clone()))
+            .children(self.status.clone().map(|status| {
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgba(0xffffffa6))
+                    .child(status)
+            }));
 
         div()
             .id("ring")
@@ -167,10 +244,11 @@ impl Render for RingView {
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 if !hovered {
-                    view.select(None, cx);
+                    view.point_at(None, cx);
                 }
             }))
             .on_drop(cx.listener(Self::dropped))
+            .on_click(cx.listener(Self::clicked))
             .child(circle(radius, radius).bg(rgba(0x1c1c1e99)))
             .child(
                 canvas(
@@ -179,7 +257,7 @@ impl Render for RingView {
                         paint_slices(ring, selected, bounds, window);
                         window.on_mouse_event(move |event: &FileDropEvent, phase, _, cx| {
                             if phase.bubble() && matches!(event, FileDropEvent::Exited) {
-                                let _ = view.update(cx, |view, cx| view.select(None, cx));
+                                let _ = view.update(cx, |view, cx| view.point_at(None, cx));
                             }
                         });
                     },

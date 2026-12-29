@@ -8,7 +8,8 @@ fn open(cx: &mut TestAppContext) -> (gpui::Entity<RingView>, &mut VisualTestCont
     let items = ["Upper right", "Lower right", "Lower left", "Upper left"]
         .map(|label| RingItem {
             label: label.into(),
-            icon: include_bytes!("../assets/lucide/share.svg"),
+            icon: None,
+            action: RingAction::Convert,
         })
         .to_vec();
     cx.add_window_view(|_, _| RingView::new(40.0, 100.0, items))
@@ -24,7 +25,7 @@ fn dropping_files_reports_the_slice_under_the_cursor(cx: &mut TestAppContext) {
     let drops = Rc::new(RefCell::new(Vec::new()));
     let subscription = cx.update(|_, cx| {
         let drops = drops.clone();
-        cx.subscribe(&view, move |_, drop: &RingDrop, _| {
+        cx.subscribe(&view, move |_, drop: &RingEvent, _| {
             drops.borrow_mut().push(drop.clone())
         })
     });
@@ -47,8 +48,8 @@ fn dropping_files_reports_the_slice_under_the_cursor(cx: &mut TestAppContext) {
     });
     assert_eq!(
         *drops.borrow(),
-        [RingDrop {
-            label: Some("Lower right".into()),
+        [RingEvent::Dropped {
+            action: RingAction::Convert,
             paths: vec![path],
         }]
     );
@@ -74,4 +75,27 @@ fn dragging_out_of_the_window_clears_the_selection(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |view, _| view.selected()), Some(0));
     cx.simulate_event(FileDropEvent::Exited);
     assert_eq!(view.read_with(cx, |view, _| view.selected()), None);
+}
+
+#[gpui::test]
+fn clicks_pick_slices_or_the_hub_but_not_the_corners(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &RingEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    for position in [at(150.0, 50.0), at(100.0, 100.0), at(3.0, 3.0)] {
+        cx.simulate_click(position, Modifiers::default());
+    }
+    assert_eq!(
+        *events.borrow(),
+        [
+            RingEvent::Picked(RingAction::Convert),
+            RingEvent::HubClicked
+        ]
+    );
+    drop(subscription);
 }

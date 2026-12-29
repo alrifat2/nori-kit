@@ -4,8 +4,9 @@ use gpui::{
     Context, Entity, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Render, Window,
     div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
+use nori_tools_images::convert::ImageFormat;
 use nori_ui::{
-    items::default_items,
+    items::{default_items, finished_items, format_items},
     overlay::{INNER_RADIUS, OUTER_RADIUS},
     ring::RingView,
 };
@@ -68,4 +69,21 @@ fn main() {
         brightness(20.0, 120.0) > brightness(-20.0, 120.0) + 60,
         "the hovered slice should be highlighted"
     );
+
+    for (name, items, status) in [
+        ("formats", format_items(ImageFormat::ALL), "3 images"),
+        ("finished", finished_items(), "3 converted"),
+    ] {
+        cx.update_window(window.into(), |view, _, cx| {
+            let backdrop = view.downcast::<Backdrop>().unwrap();
+            let ring = backdrop.read(cx).0.clone();
+            ring.update(cx, |ring, cx| ring.show(items, status, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ring-{name}.png")))
+            .unwrap();
+    }
 }

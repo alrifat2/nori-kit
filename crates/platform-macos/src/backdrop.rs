@@ -7,7 +7,7 @@ use objc2_app_kit::{
 use objc2_foundation::NSRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-pub fn attach_circular_backdrop(window: &impl HasWindowHandle) {
+pub fn style_ring_window(window: &impl HasWindowHandle) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -32,6 +32,7 @@ pub fn attach_circular_backdrop(window: &impl HasWindowHandle) {
     };
     content.addSubview_positioned_relativeTo(&backdrop, NSWindowOrderingMode::Below, None);
     ns_window.setHasShadow(false);
+    ns_window.setHidesOnDeactivate(false);
 }
 
 fn glass_view(mtm: MainThreadMarker, bounds: NSRect) -> Retained<NSView> {
