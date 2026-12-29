@@ -9,7 +9,6 @@ use crate::{
     output::{OutputNames, StagedOutputs},
     test_dir::TestDir,
     tool::PlannedFile,
-    undo::UndoToken,
 };
 
 struct Copy;
@@ -56,7 +55,9 @@ impl Tool for Copy {
                 }
             }
         }
-        Ok(Outcome::created(outputs.publish()?))
+        Ok(Outcome {
+            outputs: outputs.publish()?,
+        })
     }
 }
 
@@ -89,7 +90,6 @@ fn reports_progress_then_the_outcome() {
         outcome.outputs,
         [dir.path().join("a.copy"), dir.path().join("b.copy")]
     );
-    assert_eq!(outcome.undo, UndoToken::created(outcome.outputs.clone()));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 [package]
-name = "nori-tools-images"
+name = "nori-tools"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

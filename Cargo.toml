@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/platform-macos", "crates/tools-images", "crates/ui"]
+members = ["crates/core", "crates/platform-macos", "crates/tools", "crates/ui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +11,7 @@ publish = false
 [workspace.dependencies]
 nori-core = { path = "crates/core" }
 nori-platform-macos = { path = "crates/platform-macos" }
-nori-tools-images = { path = "crates/tools-images" }
+nori-tools = { path = "crates/tools" }
 futures = "0.3"
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"

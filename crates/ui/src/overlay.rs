@@ -1,42 +1,47 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Subscription,
+    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Subscription, Task,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, prelude::*, px,
     size,
 };
 use nori_core::drag::{DragAction, DragTracker};
 use nori_platform_macos::{
-    backdrop::style_ring_window,
+    backdrop::{RingBackdrop, reduce_motion},
     focus::FrontmostApp,
     input::{self, CursorPosition},
-    trash::SystemTrash,
 };
 
 use crate::{
     items::default_items,
+    motion::{self, CLOSING_TIME, OPENING_TIME, Pose},
     ring::{RingEvent, RingView},
-    session::{Session, SessionClosed, SharedUndoLog},
+    session::{Session, SessionClosed},
 };
 
 pub const INNER_RADIUS: f32 = 45.0;
 pub const OUTER_RADIUS: f32 = 144.0;
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
+const FRAME_INTERVAL: Duration = Duration::from_millis(8);
 const CLOSE_DELAY: Duration = Duration::from_millis(400);
 const REFOCUS_DELAY: Duration = Duration::from_millis(150);
 
 struct OpenRing {
     window: AnyWindowHandle,
+    view: Entity<RingView>,
+    backdrop: Rc<Option<RingBackdrop>>,
     session: Entity<Session>,
     center: CursorPosition,
+    _opening: Task<()>,
     _events: [Subscription; 2],
 }
 
 #[derive(Clone, Default)]
-pub struct Overlay {
-    ring: Rc<RefCell<Option<OpenRing>>>,
-    undo_log: SharedUndoLog,
-}
+pub struct Overlay(Rc<RefCell<Option<OpenRing>>>);
 
 impl Overlay {
     pub fn open(&self, cx: &mut App) {
@@ -64,20 +69,20 @@ impl Overlay {
             is_resizable: false,
             display_id: Some(DisplayId::new(cursor.display_id.into())),
             window_background: WindowBackgroundAppearance::Transparent,
+            inactive_frame_interval: None,
             ..Default::default()
         };
         let overlay = self.clone();
         cx.open_window(options, move |window, cx| {
-            style_ring_window(window);
-            let view = cx.new(|_| RingView::new(INNER_RADIUS, OUTER_RADIUS, default_items()));
-            let session = cx.new(|cx| {
-                Session::new(
-                    view.clone(),
-                    overlay.undo_log.clone(),
-                    Arc::new(SystemTrash),
-                    cx,
-                )
+            let backdrop = Rc::new(RingBackdrop::attach(window));
+            let view = cx.new(|cx| {
+                let mut ring = RingView::new(INNER_RADIUS, OUTER_RADIUS, default_items());
+                if !reduce_motion() {
+                    ring.pop_items(cx);
+                }
+                ring
             });
+            let session = cx.new(|cx| Session::new(view.clone(), cx));
             let previous_app = FrontmostApp::current().map(Rc::new);
             let drops = cx.subscribe(&view, move |_, event: &RingEvent, cx| {
                 if let (RingEvent::Dropped { .. }, Some(app)) = (event, previous_app.clone()) {
@@ -91,8 +96,17 @@ impl Overlay {
                     cx.defer(move |cx| overlay.close(cx));
                 }
             });
-            *overlay.ring.borrow_mut() = Some(OpenRing {
+            *overlay.0.borrow_mut() = Some(OpenRing {
                 window: window.window_handle(),
+                view: view.clone(),
+                _opening: animate(
+                    view.clone(),
+                    backdrop.clone(),
+                    OPENING_TIME,
+                    motion::opening,
+                    cx,
+                ),
+                backdrop,
                 session,
                 center: cursor,
                 _events: [drops, closing],
@@ -103,12 +117,23 @@ impl Overlay {
     }
 
     pub fn close(&self, cx: &mut App) {
-        let ring = self.ring.borrow_mut().take();
-        if let Some(ring) = ring {
-            let _ = ring
-                .window
-                .update(cx, |_, window, _| window.remove_window());
-        }
+        let ring = self.0.borrow_mut().take();
+        let Some(ring) = ring else {
+            return;
+        };
+        let window = ring.window;
+        let closing = animate(
+            ring.view.clone(),
+            ring.backdrop.clone(),
+            CLOSING_TIME,
+            motion::closing,
+            cx,
+        );
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            closing.await;
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        })
+        .detach();
     }
 
     pub fn follow_drags(self, cx: &mut App) {
@@ -144,20 +169,52 @@ impl Overlay {
     }
 
     fn session_is(&self, check: impl Fn(&Session) -> bool, cx: &App) -> bool {
-        self.ring
+        self.0
             .borrow()
             .as_ref()
             .is_some_and(|ring| check(ring.session.read(cx)))
     }
 
     fn contains_cursor(&self) -> bool {
-        let ring = self.ring.borrow();
+        let ring = self.0.borrow();
         let (Some(ring), Some(cursor)) = (ring.as_ref(), input::cursor_position()) else {
             return false;
         };
         let distance = (cursor.x - ring.center.x).hypot(cursor.y - ring.center.y);
         cursor.display_id == ring.center.display_id && distance <= f64::from(OUTER_RADIUS)
     }
+}
+
+fn animate(
+    view: Entity<RingView>,
+    backdrop: Rc<Option<RingBackdrop>>,
+    length: Duration,
+    pose_at: fn(Duration) -> Pose,
+    cx: &mut App,
+) -> Task<()> {
+    let still = reduce_motion();
+    let started = Instant::now();
+    let apply = move |elapsed: Duration, cx: &mut App| {
+        let mut pose = pose_at(elapsed);
+        if still {
+            pose.scale = 1.0;
+        }
+        if let Some(backdrop) = backdrop.as_ref() {
+            backdrop.pose(pose.scale, pose.opacity);
+        }
+        view.update(cx, |ring, cx| ring.set_scale(pose.scale, cx));
+    };
+    apply(Duration::ZERO, cx);
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        loop {
+            cx.background_executor().timer(FRAME_INTERVAL).await;
+            let elapsed = started.elapsed();
+            cx.update(|cx| apply(elapsed, cx));
+            if elapsed >= length {
+                break;
+            }
+        }
+    })
 }
 
 fn refocus(app: Rc<FrontmostApp>, cx: &mut App) {

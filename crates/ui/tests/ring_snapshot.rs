@@ -1,12 +1,12 @@
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use gpui::{
     Context, Entity, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Render, Window,
     div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
-use nori_tools_images::convert::ImageFormat;
+use nori_tools::images::convert::ImageFormat;
 use nori_ui::{
-    items::{default_items, finished_items, format_items},
+    items::{default_items, format_items},
     overlay::{INNER_RADIUS, OUTER_RADIUS},
     ring::RingView,
 };
@@ -70,20 +70,44 @@ fn main() {
         "the hovered slice should be highlighted"
     );
 
-    for (name, items, status) in [
-        ("formats", format_items(ImageFormat::ALL), "3 images"),
-        ("finished", finished_items(), "3 converted"),
-    ] {
+    let mut capture = |name: &str, change: fn(&mut RingView, &mut Context<RingView>), wait: u64| {
         cx.update_window(window.into(), |view, _, cx| {
-            let backdrop = view.downcast::<Backdrop>().unwrap();
-            let ring = backdrop.read(cx).0.clone();
-            ring.update(cx, |ring, cx| ring.show(items, status, cx));
+            let ring = view.downcast::<Backdrop>().unwrap().read(cx).0.clone();
+            ring.update(cx, change);
         })
         .unwrap();
+        std::thread::sleep(Duration::from_millis(wait));
+        cx.update_window(window.into(), |_, window, _| window.refresh())
+            .unwrap();
         cx.run_until_parked();
         cx.capture_screenshot(window.into())
             .unwrap()
             .save(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ring-{name}.png")))
             .unwrap();
-    }
+    };
+    capture(
+        "opening",
+        |ring, cx| {
+            ring.set_scale(0.8, cx);
+            ring.pop_items(cx);
+        },
+        110,
+    );
+    capture(
+        "formats",
+        |ring, cx| {
+            ring.set_scale(1.0, cx);
+            ring.show(format_items(ImageFormat::ALL), "3 images", cx);
+        },
+        400,
+    );
+    capture(
+        "working",
+        |ring, cx| {
+            ring.show(Vec::new(), "Converting", cx);
+            ring.start_working(cx);
+        },
+        100,
+    );
+    capture("done", |ring, cx| ring.celebrate("3 converted", cx), 420);
 }

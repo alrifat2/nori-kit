@@ -7,8 +7,6 @@ use std::{
     },
 };
 
-use crate::undo::UndoToken;
-
 pub trait Tool: Send + Sync {
     fn id(&self) -> &str;
     fn name(&self) -> &str;
@@ -39,16 +37,6 @@ pub struct PlannedFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub outputs: Vec<PathBuf>,
-    pub undo: UndoToken,
-}
-
-impl Outcome {
-    pub fn created(outputs: Vec<PathBuf>) -> Self {
-        Self {
-            undo: UndoToken::created(outputs.clone()),
-            outputs,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]

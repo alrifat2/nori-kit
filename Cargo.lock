@@ -3029,7 +3029,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nori-tools-images"
+name = "nori-tools"
 version = "0.1.0"
 dependencies = [
  "nori-core",
@@ -3045,7 +3045,7 @@ dependencies = [
  "gpui_platform",
  "nori-core",
  "nori-platform-macos",
- "nori-tools-images",
+ "nori-tools",
 ]
 
 [[package]]

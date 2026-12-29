@@ -99,7 +99,9 @@ impl Tool for ConvertImage {
             progress((index + 1) as f32 / plan.files.len() as f32);
         }
         cancel.check()?;
-        Ok(Outcome::created(outputs.publish()?))
+        Ok(Outcome {
+            outputs: outputs.publish()?,
+        })
     }
 }
 

@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    fs, io,
+    fs,
     path::Path,
     rc::Rc,
     sync::atomic::{AtomicUsize, Ordering},
@@ -11,14 +11,6 @@ use gpui::{AppContext, TestAppContext};
 
 use super::*;
 use crate::items::default_items;
-
-struct DeletingTrash;
-
-impl Trash for DeletingTrash {
-    fn trash(&self, path: &Path) -> io::Result<()> {
-        fs::remove_file(path)
-    }
-}
 
 struct Folder(PathBuf);
 
@@ -53,14 +45,7 @@ impl Harness {
     fn new(cx: &mut TestAppContext) -> Self {
         cx.executor().allow_parking();
         let ring = cx.new(|_| RingView::new(45.0, 144.0, default_items()));
-        let session = cx.new(|cx| {
-            Session::new(
-                ring.clone(),
-                SharedUndoLog::default(),
-                Arc::new(DeletingTrash),
-                cx,
-            )
-        });
+        let session = cx.new(|cx| Session::new(ring.clone(), cx));
         let closed = Rc::new(Cell::new(false));
         let closed_events = cx.update(|cx| {
             let closed = closed.clone();
@@ -114,7 +99,7 @@ impl Harness {
 }
 
 #[gpui::test]
-fn converts_and_undoes(cx: &mut TestAppContext) {
+fn picking_a_format_converts_celebrates_and_closes(cx: &mut TestAppContext) {
     let folder = Folder::new();
     let harness = Harness::new(cx);
     harness.drop_on(RingAction::Convert, folder.0.join("a.png"), cx);
@@ -129,12 +114,11 @@ fn converts_and_undoes(cx: &mut TestAppContext) {
     assert_eq!(harness.status(cx), "1 converted");
     assert!(folder.0.join("a.jpg").exists());
 
-    harness.send(RingEvent::Picked(RingAction::Undo), cx);
-    assert_eq!(harness.status(cx), "Undone");
-    assert!(!folder.0.join("a.jpg").exists());
     assert!(folder.0.join("a.png").exists());
+    assert!(harness.labels(cx).is_empty());
+    assert!(!harness.closed.get());
 
-    cx.executor().advance_clock(MESSAGE_TIME);
+    cx.executor().advance_clock(CELEBRATION_TIME);
     cx.run_until_parked();
     assert!(harness.closed.get());
 }

@@ -1,18 +1,32 @@
-use std::path::PathBuf;
+use std::{f32::consts::TAU, path::PathBuf, time::Instant};
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, EventEmitter, ExternalPaths, FileDropEvent,
-    FontWeight, MouseMoveEvent, PathBuilder, Pixels, Point, Render, SharedString, Window, canvas,
-    div, linear_color_stop, linear_gradient, point, prelude::*, px, rgba, svg,
+    FontWeight, MouseMoveEvent, PathBuilder, Pixels, Point, Render, SharedString, Transformation,
+    Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgba, size,
+    svg,
 };
 use nori_core::geometry::{Ring, offset_at};
 
-use crate::items::{RingAction, RingItem};
+use crate::{
+    items::{RingAction, RingItem},
+    motion::{self, CELEBRATION_TIME, Celebration},
+};
 
 const ARC_STEPS: usize = 64;
 const ICON_SIZE: f32 = 22.0;
 const HUB_GAP: f32 = 4.0;
 const GLYPH_WIDTH: f32 = 60.0;
+const RIM_INSET: f32 = 3.0;
+const SPINNER_LENGTH: f32 = 0.18;
+const CHECK_SIZE: f32 = 26.0;
+const CHECK_POINTS: [(f32, f32); 3] = [(-0.42, 0.02), (-0.12, 0.32), (0.44, -0.3)];
+
+enum Activity {
+    Idle,
+    Working { started: Instant, progress: f32 },
+    Celebrating { started: Instant, progress: f32 },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RingEvent {
@@ -30,6 +44,10 @@ pub struct RingView {
     status: Option<SharedString>,
     pointer: Option<Point<Pixels>>,
     selected: Option<usize>,
+    scale: f32,
+    items_shown: Option<Instant>,
+    animates_items: bool,
+    activity: Activity,
 }
 
 impl EventEmitter<RingEvent> for RingView {}
@@ -46,6 +64,10 @@ impl RingView {
             status: None,
             pointer: None,
             selected: None,
+            scale: 1.0,
+            items_shown: None,
+            animates_items: false,
+            activity: Activity::Idle,
         }
     }
 
@@ -61,8 +83,44 @@ impl RingView {
         self.status.as_deref()
     }
 
-    pub fn is_hovered(&self) -> bool {
-        self.pointer.is_some()
+    pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        if scale != self.scale {
+            self.scale = scale;
+            cx.notify();
+        }
+    }
+
+    pub fn pop_items(&mut self, cx: &mut Context<Self>) {
+        self.animates_items = true;
+        self.items_shown = Some(Instant::now());
+        cx.notify();
+    }
+
+    pub fn start_working(&mut self, cx: &mut Context<Self>) {
+        self.activity = Activity::Working {
+            started: Instant::now(),
+            progress: 0.0,
+        };
+        cx.notify();
+    }
+
+    pub fn set_progress(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        if let Activity::Working { progress, .. } = &mut self.activity {
+            *progress = fraction;
+            cx.notify();
+        }
+    }
+
+    pub fn celebrate(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let progress = match self.activity {
+            Activity::Working { progress, .. } => progress,
+            _ => 0.0,
+        };
+        self.show(Vec::new(), status, cx);
+        self.activity = Activity::Celebrating {
+            started: Instant::now(),
+            progress,
+        };
     }
 
     pub fn set_status(&mut self, status: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -78,8 +136,67 @@ impl RingView {
     ) {
         self.ring.slices = items.len();
         self.items = items;
+        self.activity = Activity::Idle;
+        if self.animates_items {
+            self.items_shown = Some(Instant::now());
+        }
         self.selected = self.pointer.and_then(|pointer| self.slice_at(pointer));
         self.set_status(status, cx);
+    }
+
+    fn is_moving(&self) -> bool {
+        let popping = self
+            .items_shown
+            .is_some_and(|shown| !motion::glyphs_settled(shown.elapsed(), self.items.len()));
+        let active = match self.activity {
+            Activity::Idle => false,
+            Activity::Working { progress, .. } => progress == 0.0,
+            Activity::Celebrating { started, .. } => started.elapsed() < CELEBRATION_TIME,
+        };
+        popping || active
+    }
+
+    fn effect(&self) -> Effect {
+        match self.activity {
+            Activity::Idle => Effect::None,
+            Activity::Working {
+                started,
+                progress: 0.0,
+            } => Effect::Arc {
+                start: motion::spin(started.elapsed()),
+                length: SPINNER_LENGTH,
+            },
+            Activity::Working { progress, .. } => Effect::Arc {
+                start: 0.0,
+                length: progress,
+            },
+            Activity::Celebrating { started, progress } => {
+                let moment = motion::celebration(started.elapsed());
+                Effect::Celebration {
+                    arc: progress + (1.0 - progress) * moment.sweep,
+                    moment,
+                }
+            }
+        }
+    }
+
+    fn checkmark(&self, scale: f32) -> Option<impl IntoElement + use<>> {
+        let Activity::Celebrating { started, .. } = self.activity else {
+            return None;
+        };
+        let drawn = motion::celebration(started.elapsed()).check;
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let check = check_points(bounds.center(), CHECK_SIZE * scale, drawn);
+                    if check.len() > 1 {
+                        stroke(&check, 3.0 * scale, rgba(0xffffffff), window);
+                    }
+                },
+            )
+            .size(px(CHECK_SIZE * scale)),
+        )
     }
 
     fn point_at(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
@@ -168,6 +285,82 @@ fn paint_slices(ring: Ring, selected: Option<usize>, bounds: Bounds<Pixels>, win
     }
 }
 
+#[derive(Clone, Copy)]
+enum Effect {
+    None,
+    Arc { start: f32, length: f32 },
+    Celebration { arc: f32, moment: Celebration },
+}
+
+fn stroke(points: &[Point<Pixels>], width: f32, color: gpui::Rgba, window: &mut Window) {
+    let Some((first, rest)) = points.split_first() else {
+        return;
+    };
+    let mut line = PathBuilder::stroke(px(width));
+    line.move_to(*first);
+    for &next in rest {
+        line.line_to(next);
+    }
+    if let Ok(path) = line.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn arc_points(center: Point<Pixels>, radius: f32, start: f32, length: f32) -> Vec<Point<Pixels>> {
+    let steps = ((length * 128.0).ceil() as usize).max(2);
+    (0..=steps)
+        .map(|step| {
+            let (dx, dy) = offset_at((start + length * step as f32 / steps as f32) * TAU, radius);
+            center + point(px(dx), px(dy))
+        })
+        .collect()
+}
+
+fn check_points(center: Point<Pixels>, size: f32, drawn: f32) -> Vec<Point<Pixels>> {
+    let [first, corner, last] = CHECK_POINTS;
+    let short = (corner.0 - first.0).hypot(corner.1 - first.1);
+    let long = (last.0 - corner.0).hypot(last.1 - corner.1);
+    let mut left = drawn * (short + long);
+    let mut points = vec![first];
+    for (from, to, length) in [(first, corner, short), (corner, last, long)] {
+        if left <= 0.0 {
+            break;
+        }
+        let part = (left / length).min(1.0);
+        points.push((
+            from.0 + (to.0 - from.0) * part,
+            from.1 + (to.1 - from.1) * part,
+        ));
+        left -= length;
+    }
+    points
+        .into_iter()
+        .map(|(x, y)| center + point(px(x * size), px(y * size)))
+        .collect()
+}
+
+fn paint_effect(ring: Ring, effect: Effect, bounds: Bounds<Pixels>, window: &mut Window) {
+    let center = bounds.center();
+    let rim = ring.outer_radius - RIM_INSET;
+    match effect {
+        Effect::None => {}
+        Effect::Arc { start, length } => {
+            let arc = arc_points(center, rim, start, length);
+            stroke(&arc, 2.5, rgba(0xffffffd9), window);
+        }
+        Effect::Celebration { arc, moment } => {
+            let arc = arc_points(center, rim, 0.0, arc);
+            stroke(&arc, 2.5, rgba(0xffffffd9), window);
+            if moment.ripple > 0.0 && moment.ripple < 1.0 {
+                let radius = ring.inner_radius + (rim - ring.inner_radius) * moment.ripple;
+                let mut color = rgba(0xffffffff);
+                color.a = 0.6 * (1.0 - moment.ripple);
+                stroke(&arc_points(center, radius, 0.0, 1.0), 2.0, color, window);
+            }
+        }
+    }
+}
+
 fn circle(center: f32, radius: f32) -> gpui::Div {
     div()
         .absolute()
@@ -178,11 +371,22 @@ fn circle(center: f32, radius: f32) -> gpui::Div {
 }
 
 impl Render for RingView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ring = self.ring;
-        let selected = self.selected;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = self.scale;
+        let center = self.ring.outer_radius;
+        let ring = Ring {
+            inner_radius: self.ring.inner_radius * scale,
+            outer_radius: self.ring.outer_radius * scale,
+            slices: self.ring.slices,
+        };
         let radius = ring.outer_radius;
+        let selected = self.selected;
         let view = cx.weak_entity();
+        let since_shown = self.items_shown.map(|shown| shown.elapsed());
+        let effect = self.effect();
+        if self.is_moving() {
+            window.request_animation_frame();
+        }
 
         let icons = self.items.iter().enumerate().map(|(slice, item)| {
             let (dx, dy) = ring.slice_center(slice);
@@ -191,23 +395,27 @@ impl Render for RingView {
             } else {
                 rgba(0xffffffb3)
             };
+            let pop = since_shown.map_or(1.0, |elapsed| motion::glyph_scale(elapsed, slice));
+            let glyph_scale = pop * scale;
             let glyph: AnyElement = match item.icon {
                 Some(icon) => svg()
                     .data(icon)
                     .size(px(ICON_SIZE))
+                    .with_transformation(Transformation::scale(size(glyph_scale, glyph_scale)))
                     .text_color(color)
                     .into_any_element(),
                 None => div()
                     .text_color(color)
-                    .text_size(px(13.0))
+                    .opacity(pop.clamp(0.0, 1.0))
+                    .text_size(px(13.0 * scale))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(item.label.clone())
                     .into_any_element(),
             };
             div()
                 .absolute()
-                .left(px(radius + dx - GLYPH_WIDTH / 2.0))
-                .top(px(radius + dy - ICON_SIZE / 2.0))
+                .left(px(center + dx - GLYPH_WIDTH / 2.0))
+                .top(px(center + dy - ICON_SIZE / 2.0))
                 .w(px(GLYPH_WIDTH))
                 .h(px(ICON_SIZE))
                 .flex()
@@ -215,7 +423,7 @@ impl Render for RingView {
                 .justify_center()
                 .child(glyph)
         });
-        let hub = circle(radius, ring.inner_radius)
+        let hub = circle(center, ring.inner_radius)
             .flex()
             .flex_col()
             .items_center()
@@ -226,12 +434,13 @@ impl Render for RingView {
             .border_1()
             .border_color(rgba(0xffffff26))
             .text_color(rgba(0xffffffe6))
-            .text_size(px(13.0))
+            .text_size(px(13.0 * scale))
             .font_weight(FontWeight::SEMIBOLD)
+            .children(self.checkmark(scale))
             .children(selected.map(|slice| self.items[slice].label.clone()))
             .children(self.status.clone().map(|status| {
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(11.0 * scale))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgba(0xffffffa6))
                     .child(status)
@@ -240,7 +449,7 @@ impl Render for RingView {
         div()
             .id("ring")
             .relative()
-            .size(px(radius * 2.0))
+            .size(px(center * 2.0))
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 if !hovered {
@@ -249,12 +458,13 @@ impl Render for RingView {
             }))
             .on_drop(cx.listener(Self::dropped))
             .on_click(cx.listener(Self::clicked))
-            .child(circle(radius, radius).bg(rgba(0x1c1c1e99)))
+            .child(circle(center, radius).bg(rgba(0x1c1c1e99)))
             .child(
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
                         paint_slices(ring, selected, bounds, window);
+                        paint_effect(ring, effect, bounds, window);
                         window.on_mouse_event(move |event: &FileDropEvent, phase, _, cx| {
                             if phase.bubble() && matches!(event, FileDropEvent::Exited) {
                                 let _ = view.update(cx, |view, cx| view.point_at(None, cx));
@@ -266,12 +476,12 @@ impl Render for RingView {
                 .size_full(),
             )
             .child(
-                circle(radius, radius)
+                circle(center, radius)
                     .border_1()
                     .border_color(rgba(0x00000080)),
             )
             .child(
-                circle(radius, radius - 1.0)
+                circle(center, radius - 1.0)
                     .border_1()
                     .border_color(rgba(0xffffff33)),
             )

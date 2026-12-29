@@ -1,13 +1,11 @@
 use gpui::SharedString;
-use nori_tools_images::convert::ImageFormat;
+use nori_tools::images::convert::ImageFormat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingAction {
     Convert,
     ComingSoon,
     ConvertTo(ImageFormat),
-    Undo,
-    Done,
 }
 
 #[derive(Debug, Clone)]
@@ -49,8 +47,4 @@ pub fn format_items(formats: impl IntoIterator<Item = ImageFormat>) -> Vec<RingI
             action: RingAction::ConvertTo(format),
         })
         .collect()
-}
-
-pub fn finished_items() -> Vec<RingItem> {
-    vec![item!("Done", "check", Done), item!("Undo", "undo-2", Undo)]
 }
