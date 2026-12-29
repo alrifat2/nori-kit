@@ -9,6 +9,10 @@ use std::{
 
 use gpui::{AppContext, TestAppContext};
 
+use nori_platform_macos::image::convert_image;
+
+use nori_tools::images::convert::ImageFormat;
+
 use super::*;
 use crate::items::default_items;
 
@@ -88,6 +92,15 @@ impl Harness {
         })
     }
 
+    fn options(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.ring.read_with(cx, |ring, _| {
+            ring.options()
+                .iter()
+                .map(|item| item.label.to_string())
+                .collect()
+        })
+    }
+
     fn wait_while_busy(&self, cx: &mut TestAppContext) {
         let started = Instant::now();
         while self.session.read_with(cx, |session, _| session.is_busy()) {
@@ -103,7 +116,8 @@ fn picking_a_format_converts_celebrates_and_closes(cx: &mut TestAppContext) {
     let folder = Folder::new();
     let harness = Harness::new(cx);
     harness.drop_on(RingAction::Convert, folder.0.join("a.png"), cx);
-    assert_eq!(harness.labels(cx), ["HEIC", "JPEG"]);
+    assert_eq!(harness.options(cx), ["HEIC", "JPEG"]);
+    assert_eq!(harness.labels(cx).len(), 8);
     assert_eq!(harness.status(cx), "1 image");
 
     harness.send(
@@ -128,6 +142,7 @@ fn other_files_and_tools_show_a_message_then_close(cx: &mut TestAppContext) {
     let folder = Folder::new();
     for (action, message) in [
         (RingAction::Convert, "Images only"),
+        (RingAction::Compress, "Images only"),
         (RingAction::ComingSoon, "Coming soon"),
     ] {
         let harness = Harness::new(cx);
@@ -148,4 +163,64 @@ fn hub_closes_without_converting(cx: &mut TestAppContext) {
     harness.send(RingEvent::HubClicked, cx);
     assert!(harness.closed.get());
     assert!(!folder.0.join("a.heic").exists());
+}
+
+#[gpui::test]
+fn dropping_on_compress_finishes_with_both_sizes(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let bitmap = folder.0.join("photo.bmp");
+    fs::write(&bitmap, textured_bitmap()).unwrap();
+    let photo = folder.0.join("photo.jpg");
+    convert_image(&bitmap, &photo, "public.jpeg").unwrap();
+    let harness = Harness::new(cx);
+    harness.drop_on(RingAction::Compress, photo.clone(), cx);
+    harness.wait_while_busy(cx);
+    let status = harness.status(cx);
+    assert!(status.starts_with("1 image, ") && status.contains(" → "));
+    let compressed = folder.0.join("photo compressed.jpg");
+    assert!(fs::metadata(compressed).unwrap().len() < fs::metadata(photo).unwrap().len());
+}
+
+#[gpui::test]
+fn tiny_images_are_reported_as_already_small(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let harness = Harness::new(cx);
+    harness.drop_on(RingAction::Compress, folder.0.join("a.png"), cx);
+    harness.wait_while_busy(cx);
+    assert_eq!(harness.status(cx), "Already small");
+}
+
+fn textured_bitmap() -> Vec<u8> {
+    let side = 128u32;
+    let mut bytes = b"BM".to_vec();
+    for value in [54 + side * side * 3, 0, 54, 40, side, side] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend([1, 0, 24, 0]);
+    bytes.extend([0; 24]);
+    bytes.extend((0..side * side * 3).map(|index| (index.wrapping_mul(2_654_435_761) >> 25) as u8));
+    bytes
+}
+
+#[gpui::test]
+fn dropping_on_a_format_converts_without_another_step(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let harness = Harness::new(cx);
+    harness.drop_on(
+        RingAction::ConvertTo(ImageFormat::Jpeg),
+        folder.0.join("a.png"),
+        cx,
+    );
+    harness.wait_while_busy(cx);
+    assert_eq!(harness.status(cx), "1 converted");
+    assert!(folder.0.join("a.jpg").exists());
+
+    let harness = Harness::new(cx);
+    harness.drop_on(
+        RingAction::ConvertTo(ImageFormat::Png),
+        folder.0.join("a.png"),
+        cx,
+    );
+    harness.wait_while_busy(cx);
+    assert_eq!(harness.status(cx), "Already PNG");
 }

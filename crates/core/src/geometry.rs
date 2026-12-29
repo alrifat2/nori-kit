@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ring {
@@ -30,6 +30,47 @@ impl Ring {
             (start + end) / 2.0,
             (self.inner_radius + self.outer_radius) / 2.0,
         )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fan {
+    pub middle: f32,
+    pub orbit: f32,
+    pub radius: f32,
+    pub gap: f32,
+    pub reach: f32,
+    pub count: usize,
+}
+
+impl Fan {
+    pub fn step(&self) -> f32 {
+        2.0 * ((self.radius + self.gap / 2.0) / self.orbit).asin()
+    }
+
+    pub fn angle(&self, option: usize) -> f32 {
+        self.middle + self.step() * (option as f32 - self.last() / 2.0)
+    }
+
+    pub fn option_at(&self, dx: f32, dy: f32) -> Option<usize> {
+        if (dx.hypot(dy) - self.orbit).abs() > self.reach {
+            return None;
+        }
+        let turn = (dx.atan2(-dy) - self.middle + PI).rem_euclid(TAU) - PI;
+        let option = (turn / self.step() + self.last() / 2.0).round();
+        (option >= 0.0 && option < self.count as f32).then_some(option as usize)
+    }
+
+    fn last(&self) -> f32 {
+        self.count as f32 - 1.0
+    }
+}
+
+pub fn keep_inside(center: f64, radius: f64, length: f64) -> f64 {
+    if length < radius * 2.0 {
+        length / 2.0
+    } else {
+        center.clamp(radius, length - radius)
     }
 }
 

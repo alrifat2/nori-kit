@@ -2,6 +2,7 @@ pub mod drag;
 pub mod geometry;
 pub mod job;
 pub mod output;
+pub mod size;
 pub mod tool;
 
 #[cfg(test)]

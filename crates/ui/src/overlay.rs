@@ -9,7 +9,10 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, prelude::*, px,
     size,
 };
-use nori_core::drag::{DragAction, DragTracker};
+use nori_core::{
+    drag::{DragAction, DragTracker},
+    geometry::keep_inside,
+};
 use nori_platform_macos::{
     backdrop::{RingBackdrop, reduce_motion},
     focus::FrontmostApp,
@@ -19,12 +22,13 @@ use nori_platform_macos::{
 use crate::{
     items::default_items,
     motion::{self, CLOSING_TIME, OPENING_TIME, Pose},
-    ring::{RingEvent, RingView},
+    ring::{OPTIONS_MARGIN, RingEvent, RingView},
     session::{Session, SessionClosed},
 };
 
 pub const INNER_RADIUS: f32 = 45.0;
 pub const OUTER_RADIUS: f32 = 144.0;
+pub const CANVAS_RADIUS: f32 = OUTER_RADIUS + OPTIONS_MARGIN;
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
 const CLOSE_DELAY: Duration = Duration::from_millis(400);
@@ -52,11 +56,17 @@ impl Overlay {
         let Some(cursor) = input::cursor_position() else {
             return;
         };
+        let canvas = f64::from(CANVAS_RADIUS);
+        let center = CursorPosition {
+            x: keep_inside(cursor.x, canvas, cursor.screen_width),
+            y: keep_inside(cursor.y, canvas, cursor.screen_height),
+            ..cursor
+        };
         let origin = point(
-            px(cursor.x as f32 - OUTER_RADIUS),
-            px(cursor.y as f32 - OUTER_RADIUS),
+            px(center.x as f32 - CANVAS_RADIUS),
+            px(center.y as f32 - CANVAS_RADIUS),
         );
-        let side = px(OUTER_RADIUS * 2.0);
+        let side = px(CANVAS_RADIUS * 2.0);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 origin,
@@ -74,7 +84,7 @@ impl Overlay {
         };
         let overlay = self.clone();
         cx.open_window(options, move |window, cx| {
-            let backdrop = Rc::new(RingBackdrop::attach(window));
+            let backdrop = Rc::new(RingBackdrop::attach(window, OUTER_RADIUS * 2.0));
             let view = cx.new(|cx| {
                 let mut ring = RingView::new(INNER_RADIUS, OUTER_RADIUS, default_items());
                 if !reduce_motion() {
@@ -108,7 +118,7 @@ impl Overlay {
                 ),
                 backdrop,
                 session,
-                center: cursor,
+                center,
                 _events: [drops, closing],
             });
             view
@@ -163,7 +173,7 @@ impl Overlay {
     }
 
     fn close_on_outside_click(&self, cx: &mut App) {
-        if self.session_is(Session::closes_on_outside_click, cx) && !self.contains_cursor() {
+        if self.session_is(Session::closes_on_outside_click, cx) && !self.contains_cursor(cx) {
             self.close(cx);
         }
     }
@@ -175,13 +185,14 @@ impl Overlay {
             .is_some_and(|ring| check(ring.session.read(cx)))
     }
 
-    fn contains_cursor(&self) -> bool {
+    fn contains_cursor(&self, cx: &App) -> bool {
         let ring = self.0.borrow();
         let (Some(ring), Some(cursor)) = (ring.as_ref(), input::cursor_position()) else {
             return false;
         };
-        let distance = (cursor.x - ring.center.x).hypot(cursor.y - ring.center.y);
-        cursor.display_id == ring.center.display_id && distance <= f64::from(OUTER_RADIUS)
+        let dx = (cursor.x - ring.center.x) as f32;
+        let dy = (cursor.y - ring.center.y) as f32;
+        cursor.display_id == ring.center.display_id && ring.view.read(cx).covers(dx, dy)
     }
 }
 

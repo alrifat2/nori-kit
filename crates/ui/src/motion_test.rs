@@ -44,3 +44,27 @@ fn celebration_completes_before_the_ring_closes() {
     let start = celebration(Duration::ZERO);
     assert_eq!((start.sweep, start.check, start.ripple), (0.0, 0.0, 0.0));
 }
+
+#[test]
+fn glides_arrive_and_change_course_without_jumping() {
+    let start = Instant::now();
+    let mut glide = Glide::resting(0.0);
+    glide.move_to(1.0, GLIDE_TIME, start);
+    let halfway = start + GLIDE_TIME / 2;
+    let before = glide.at(halfway);
+    assert!(before > 0.0 && before < 1.0);
+    glide.move_to(0.0, GLIDE_TIME, halfway);
+    assert!(close_to(glide.at(halfway), before));
+    assert!(glide.is_moving(halfway));
+    assert_eq!(glide.at(halfway + GLIDE_TIME), 0.0);
+    assert!(!glide.is_moving(halfway + GLIDE_TIME));
+}
+
+#[test]
+fn fan_options_appear_in_order_and_settle() {
+    assert!(fan_scale(0.3, 0, 3) > fan_scale(0.3, 1, 3));
+    for option in 0..3 {
+        assert!(close_to(fan_scale(0.0, option, 3), 0.0));
+        assert!(close_to(fan_scale(1.0, option, 3), 1.0));
+    }
+}

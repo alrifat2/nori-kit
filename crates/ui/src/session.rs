@@ -1,15 +1,15 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use futures::{StreamExt, channel::mpsc};
+use futures::{StreamExt, channel::mpsc, future::join_all};
 use gpui::{Context, Entity, EventEmitter, SharedString, Subscription};
 use nori_core::{
     job::{Job, JobEvent},
-    tool::{Outcome, Plan, Tool, ToolError},
+    tool::{Plan, Tool, ToolError},
 };
-use nori_tools::images::convert::{ConvertImage, ImageFormat};
+use nori_tools::images::{compress::CompressImage, convert::ConvertImage};
 
 use crate::{
-    items::{RingAction, RingItem, format_items},
+    items::{RingAction, RingItem},
     motion::CELEBRATION_TIME,
     ring::{RingEvent, RingView},
 };
@@ -19,9 +19,24 @@ const MESSAGE_TIME: Duration = Duration::from_millis(1500);
 enum Stage {
     Picking,
     Planning,
-    Choosing(Vec<(ImageFormat, Plan)>),
+    Choosing(Vec<Choice>),
     Running(Job),
     Closing,
+}
+
+#[derive(Clone)]
+struct Choice {
+    item: RingItem,
+    tool: Arc<dyn Tool>,
+    plan: Plan,
+}
+
+fn tool_for(action: RingAction) -> Option<Arc<dyn Tool>> {
+    match action {
+        RingAction::ConvertTo(format) => Some(Arc::new(ConvertImage { format })),
+        RingAction::Compress => Some(Arc::new(CompressImage)),
+        RingAction::Convert | RingAction::ComingSoon => None,
+    }
 }
 
 pub struct SessionClosed;
@@ -61,21 +76,26 @@ impl Session {
     }
 
     fn dropped(&mut self, action: RingAction, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        match (action, &self.stage) {
-            (RingAction::Convert, Stage::Picking) => self.plan_conversions(paths, cx),
-            (RingAction::ComingSoon, Stage::Picking) => self.finish_with_message("Coming soon", cx),
-            _ => {}
+        if !self.is_picking() {
+            return;
+        }
+        if action == RingAction::ComingSoon {
+            self.finish_with_message("Coming soon", cx);
+        } else if let Some(tool) = tool_for(action) {
+            self.run_dropped(action, tool, paths, cx);
+        } else {
+            self.plan_options(action, paths, cx);
         }
     }
 
     fn picked(&mut self, action: RingAction, cx: &mut Context<Self>) {
         match (action, &self.stage) {
-            (RingAction::Convert, Stage::Picking) => self.set_status("Drop a file", cx),
             (RingAction::ComingSoon, Stage::Picking) => self.set_status("Coming soon", cx),
-            (RingAction::ConvertTo(format), Stage::Choosing(plans)) => {
-                let plan = plans.iter().find(|(candidate, _)| *candidate == format);
-                if let Some((_, plan)) = plan {
-                    self.convert(format, plan.clone(), cx);
+            (_, Stage::Picking) => self.set_status("Drop a file", cx),
+            (_, Stage::Choosing(choices)) => {
+                let choice = choices.iter().find(|choice| choice.item.action == action);
+                if let Some(choice) = choice.cloned() {
+                    self.run(action, choice.tool, choice.plan, cx);
                 }
             }
             _ => {}
@@ -86,51 +106,98 @@ impl Session {
         if let Stage::Running(job) = &self.stage {
             job.cancel();
             self.set_status("Stopping", cx);
-        } else if !self.is_busy() {
+        } else {
             cx.emit(SessionClosed);
         }
     }
 
-    fn plan_conversions(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn run_dropped(
+        &mut self,
+        action: RingAction,
+        tool: Arc<dyn Tool>,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         self.stage = Stage::Planning;
         self.show(Vec::new(), "Reading", cx);
         self.ring.update(cx, |ring, cx| ring.start_working(cx));
-        let planning = cx.background_executor().spawn(async move {
-            ImageFormat::ALL.map(|format| (format, ConvertImage { format }.plan(&paths)))
+        let planning = cx.background_executor().spawn({
+            let tool = tool.clone();
+            async move { tool.plan(&paths) }
         });
         cx.spawn(async move |session, cx| {
+            let result = planning.await;
+            let _ = session.update(cx, |session, cx| match result {
+                Ok(plan) => session.run(action, tool, plan, cx),
+                Err(error) => session.planning_failed(error, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn plan_options(&mut self, group: RingAction, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.stage = Stage::Planning;
+        self.ring.update(cx, |ring, cx| {
+            ring.hold_options(group, None, "Reading", cx);
+            ring.start_working(cx);
+        });
+        let options = self.ring.read(cx).options().to_vec();
+        let paths: Arc<[PathBuf]> = paths.into();
+        let planning = join_all(options.into_iter().filter_map(|item| {
+            let tool = tool_for(item.action)?;
+            let paths = paths.clone();
+            Some(cx.background_executor().spawn(async move {
+                let plan = tool.plan(&paths)?;
+                Ok(Choice { item, tool, plan })
+            }))
+        }));
+        cx.spawn(async move |session, cx| {
             let results = planning.await;
-            let _ = session.update(cx, |session, cx| session.planned(results, cx));
+            let _ = session.update(cx, |session, cx| session.planned(group, results, cx));
         })
         .detach();
     }
 
     fn planned(
         &mut self,
-        results: [(ImageFormat, Result<Plan, ToolError>); 3],
+        group: RingAction,
+        results: Vec<Result<Choice, ToolError>>,
         cx: &mut Context<Self>,
     ) {
-        let mut plans = Vec::new();
+        let mut choices = Vec::new();
         let mut failure = None;
-        for (format, result) in results {
+        for result in results {
             match result {
-                Ok(plan) => plans.push((format, plan)),
+                Ok(choice) => choices.push(choice),
                 Err(error) => failure = Some(error),
             }
         }
-        if let Some((_, plan)) = plans.iter().max_by_key(|(_, plan)| plan.files.len()) {
-            let summary = plan.summary.clone();
-            let items = format_items(plans.iter().map(|(format, _)| *format));
-            self.stage = Stage::Choosing(plans);
-            self.show(items, summary, cx);
+        if let Some(largest) = choices.iter().max_by_key(|choice| choice.plan.files.len()) {
+            let summary = largest.plan.summary.clone();
+            let items = choices.iter().map(|choice| choice.item.clone()).collect();
+            self.stage = Stage::Choosing(choices);
+            self.ring.update(cx, |ring, cx| {
+                ring.hold_options(group, Some(items), summary, cx)
+            });
         } else if let Some(error) = failure {
-            self.finish_with_error(&error, cx);
+            self.planning_failed(error, cx);
         }
     }
 
-    fn convert(&mut self, format: ImageFormat, plan: Plan, cx: &mut Context<Self>) {
+    fn planning_failed(&mut self, error: ToolError, cx: &mut Context<Self>) {
+        match error {
+            ToolError::Failed(message) => self.finish_with_message(message, cx),
+            error => self.finish_with_error(&error, cx),
+        }
+    }
+
+    fn run(&mut self, action: RingAction, tool: Arc<dyn Tool>, plan: Plan, cx: &mut Context<Self>) {
+        let (working, done) = match action {
+            RingAction::Compress => ("Compressing", plan.summary.clone()),
+            _ => ("Converting", format!("{} converted", plan.files.len())),
+        };
         let (sender, mut events) = mpsc::unbounded();
-        let job = Job::start(Arc::new(ConvertImage { format }), plan, move |event| {
+        let job = Job::start(tool, plan, move |event| {
             let _ = sender.unbounded_send(event);
         });
         match job {
@@ -140,7 +207,7 @@ impl Session {
                 return;
             }
         }
-        self.show(Vec::new(), "Converting", cx);
+        self.show(Vec::new(), working, cx);
         self.ring.update(cx, |ring, cx| ring.start_working(cx));
         cx.spawn(async move |session, cx| {
             while let Some(event) = events.next().await {
@@ -151,7 +218,7 @@ impl Session {
                             ring.set_status(format!("{:.0}%", fraction * 100.0), cx);
                         });
                     }
-                    JobEvent::Finished(Ok(outcome)) => session.converted(&outcome, cx),
+                    JobEvent::Finished(Ok(_)) => session.succeeded(done.clone(), cx),
                     JobEvent::Finished(Err(error)) => session.finish_with_error(&error, cx),
                 });
             }
@@ -159,9 +226,8 @@ impl Session {
         .detach();
     }
 
-    fn converted(&mut self, outcome: &Outcome, cx: &mut Context<Self>) {
+    fn succeeded(&mut self, status: String, cx: &mut Context<Self>) {
         self.stage = Stage::Closing;
-        let status = format!("{} converted", outcome.outputs.len());
         self.ring.update(cx, |ring, cx| ring.celebrate(status, cx));
         self.close_after(CELEBRATION_TIME, cx);
     }
@@ -174,12 +240,12 @@ impl Session {
             ToolError::Io { .. } | ToolError::Failed(_) => "Failed",
         };
         if !matches!(error, ToolError::Cancelled) {
-            eprintln!("Convert failed: {error}");
+            eprintln!("Tool failed: {error}");
         }
         self.finish_with_message(message, cx);
     }
 
-    fn finish_with_message(&mut self, message: &'static str, cx: &mut Context<Self>) {
+    fn finish_with_message(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.stage = Stage::Closing;
         self.show(Vec::new(), message, cx);
         self.close_after(MESSAGE_TIME, cx);

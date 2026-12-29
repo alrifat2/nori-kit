@@ -1,18 +1,27 @@
-use std::{f32::consts::TAU, path::PathBuf, time::Instant};
+use std::{
+    f32::consts::TAU,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, EventEmitter, ExternalPaths, FileDropEvent,
     FontWeight, MouseMoveEvent, PathBuilder, Pixels, Point, Render, SharedString, Transformation,
-    Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgba, size,
-    svg,
+    Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgba,
+    size, svg,
 };
-use nori_core::geometry::{Ring, offset_at};
+use nori_core::geometry::{Fan, Ring, offset_at};
 
 use crate::{
     items::{RingAction, RingItem},
-    motion::{self, CELEBRATION_TIME, Celebration},
+    motion::{self, CELEBRATION_TIME, Celebration, FAN_TIME, GLIDE_TIME, Glide},
 };
 
+pub const OPTIONS_MARGIN: f32 = 100.0;
+const OPTION_RADIUS: f32 = 30.0;
+const OPTION_DISTANCE: f32 = 26.0;
+const OPTION_GAP: f32 = 8.0;
+const OPTION_GROWTH: f32 = 0.12;
 const ARC_STEPS: usize = 64;
 const ICON_SIZE: f32 = 22.0;
 const HUB_GAP: f32 = 4.0;
@@ -21,6 +30,108 @@ const RIM_INSET: f32 = 3.0;
 const SPINNER_LENGTH: f32 = 0.18;
 const CHECK_SIZE: f32 = 26.0;
 const CHECK_POINTS: [(f32, f32); 3] = [(-0.42, 0.02), (-0.12, 0.32), (0.44, -0.3)];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Hub,
+    Slice(usize),
+    Option(usize),
+    Outside,
+}
+
+struct OptionFan {
+    slice: usize,
+    fan: Fan,
+    items: Vec<RingItem>,
+    openness: Glide,
+    highlight_angle: Glide,
+    highlight: Glide,
+}
+
+impl OptionFan {
+    fn is_open(&self) -> bool {
+        self.openness.target() > 0.0
+    }
+
+    fn is_moving(&self, now: Instant) -> bool {
+        [self.openness, self.highlight_angle, self.highlight]
+            .iter()
+            .any(|glide| glide.is_moving(now))
+    }
+
+    fn highlight(&mut self, option: Option<usize>, length: Duration, now: Instant) {
+        if let Some(option) = option {
+            let angle = self.fan.angle(option);
+            if self.highlight.at(now) > 0.0 {
+                self.highlight_angle.move_to(angle, length, now);
+            } else {
+                self.highlight_angle = Glide::resting(angle);
+            }
+        }
+        let strength = if option.is_some() { 1.0 } else { 0.0 };
+        self.highlight.move_to(strength, length, now);
+    }
+
+    fn render(&self, center: f32, rim: f32, scale: f32, now: Instant) -> Vec<AnyElement> {
+        let openness = self.openness.at(now);
+        if openness <= 0.0 {
+            return Vec::new();
+        }
+        let strength = self.highlight.at(now);
+        let highlight_angle = self.highlight_angle.at(now);
+        let grown = 1.0 + OPTION_GROWTH * strength;
+        let mut discs = Vec::new();
+        let mut labels = Vec::new();
+        for (option, item) in self.items.iter().enumerate() {
+            let pop = motion::fan_scale(openness, option, self.items.len());
+            let angle = self.fan.angle(option);
+            let away = (angle - highlight_angle).abs() / self.fan.step();
+            let glow = strength * (1.0 - away).max(0.0);
+            let (dx, dy) = offset_at(angle, (rim + (self.fan.orbit - rim) * pop) * scale);
+            let radius = self.fan.radius * pop * scale * (1.0 + OPTION_GROWTH * glow);
+            let mut color = rgba(0xffffffff);
+            color.a = 0.7 + 0.3 * glow;
+            discs.push(
+                circle(point(center + dx, center + dy), radius)
+                    .bg(rgba(0x1c1c1ef2))
+                    .border_1()
+                    .border_color(rgba(0xffffff33))
+                    .into_any_element(),
+            );
+            labels.push(
+                circle(point(center + dx, center + dy), radius)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(pop.clamp(0.0, 1.0))
+                    .text_color(color)
+                    .text_size(px(12.0 * pop * scale))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(item.label.clone())
+                    .into_any_element(),
+            );
+        }
+        if strength > 0.0 {
+            let nearest = ((highlight_angle - self.fan.angle(0)) / self.fan.step()).round();
+            let pop = motion::fan_scale(openness, nearest as usize, self.items.len());
+            let distance = (rim + (self.fan.orbit - rim) * pop) * scale;
+            let (dx, dy) = offset_at(highlight_angle, distance);
+            let radius = self.fan.radius * pop * scale * grown;
+            discs.push(
+                circle(point(center + dx, center + dy), radius)
+                    .opacity(strength)
+                    .bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(rgba(0xffffff66), 0.0),
+                        linear_color_stop(rgba(0xffffff40), 1.0),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        discs.extend(labels);
+        discs
+    }
+}
 
 enum Activity {
     Idle,
@@ -40,7 +151,12 @@ pub enum RingEvent {
 
 pub struct RingView {
     ring: Ring,
+    center: f32,
     items: Vec<RingItem>,
+    fan: Option<OptionFan>,
+    closing_fans: Vec<OptionFan>,
+    option: Option<usize>,
+    holds_options: bool,
     status: Option<SharedString>,
     pointer: Option<Point<Pixels>>,
     selected: Option<usize>,
@@ -54,7 +170,14 @@ impl EventEmitter<RingEvent> for RingView {}
 
 impl RingView {
     pub fn new(inner_radius: f32, outer_radius: f32, items: Vec<RingItem>) -> Self {
+        let has_options = items.iter().any(|item| !item.options.is_empty());
+        let margin = if has_options { OPTIONS_MARGIN } else { 0.0 };
         Self {
+            center: outer_radius + margin,
+            fan: None,
+            closing_fans: Vec::new(),
+            option: None,
+            holds_options: false,
             ring: Ring {
                 inner_radius,
                 outer_radius,
@@ -77,6 +200,40 @@ impl RingView {
 
     pub fn items(&self) -> &[RingItem] {
         &self.items
+    }
+
+    pub fn options(&self) -> &[RingItem] {
+        self.open_fan().map_or(&[], |fan| &fan.items)
+    }
+
+    pub fn selected_option(&self) -> Option<usize> {
+        self.option
+    }
+
+    pub fn covers(&self, dx: f32, dy: f32) -> bool {
+        dx.hypot(dy) <= self.ring.outer_radius
+            || self
+                .open_fan()
+                .is_some_and(|fan| fan.fan.option_at(dx, dy).is_some())
+    }
+
+    pub fn hold_options(
+        &mut self,
+        action: RingAction,
+        options: Option<Vec<RingItem>>,
+        status: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let slice = self.items.iter().position(|item| item.action == action);
+        if let Some(slice) = slice {
+            let options = options.unwrap_or_else(|| self.items[slice].options.clone());
+            self.open_options(slice, options);
+            self.activity = Activity::Idle;
+            self.selected = Some(slice);
+            self.holds_options = true;
+        }
+        self.point_at(self.pointer, cx);
+        self.set_status(status, cx);
     }
 
     pub fn status(&self) -> Option<&str> {
@@ -134,13 +291,15 @@ impl RingView {
         status: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        self.close_options();
+        self.holds_options = false;
         self.ring.slices = items.len();
         self.items = items;
         self.activity = Activity::Idle;
         if self.animates_items {
             self.items_shown = Some(Instant::now());
         }
-        self.selected = self.pointer.and_then(|pointer| self.slice_at(pointer));
+        self.point_at(self.pointer, cx);
         self.set_status(status, cx);
     }
 
@@ -153,7 +312,12 @@ impl RingView {
             Activity::Working { progress, .. } => progress == 0.0,
             Activity::Celebrating { started, .. } => started.elapsed() < CELEBRATION_TIME,
         };
-        popping || active
+        let fanning = self
+            .closing_fans
+            .iter()
+            .chain(&self.fan)
+            .any(|fan| fan.is_moving(Instant::now()));
+        popping || active || fanning
     }
 
     fn effect(&self) -> Effect {
@@ -201,20 +365,129 @@ impl RingView {
 
     fn point_at(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         self.pointer = pointer;
-        self.select(pointer.and_then(|pointer| self.slice_at(pointer)), cx);
-    }
-
-    fn select(&mut self, slice: Option<usize>, cx: &mut Context<Self>) {
-        if slice != self.selected {
-            self.selected = slice;
+        let target = pointer.map(|pointer| self.target_at(pointer));
+        let before = (self.selected, self.option);
+        self.option = match target {
+            Some(Target::Option(option)) => Some(option),
+            _ => None,
+        };
+        if !self.holds_options {
+            self.selected = match target {
+                Some(Target::Slice(slice)) => Some(slice),
+                Some(Target::Option(_)) => self.open_fan().map(|fan| fan.slice),
+                _ => None,
+            };
+            match target {
+                Some(Target::Slice(slice)) if !self.items[slice].options.is_empty() => {
+                    self.open_options(slice, self.items[slice].options.clone());
+                }
+                Some(Target::Option(_) | Target::Outside) => {}
+                _ => self.close_options(),
+            }
+        }
+        let length = self.motion_time(GLIDE_TIME);
+        let option = self.option;
+        if let Some(fan) = &mut self.fan {
+            fan.highlight(option, length, Instant::now());
+        }
+        if before != (self.selected, self.option) {
             cx.notify();
         }
     }
 
-    fn slice_at(&self, position: Point<Pixels>) -> Option<usize> {
-        let radius = self.ring.outer_radius;
-        self.ring
-            .slice_at(position.x.as_f32() - radius, position.y.as_f32() - radius)
+    fn open_fan(&self) -> Option<&OptionFan> {
+        self.fan.as_ref().filter(|fan| fan.is_open())
+    }
+
+    fn open_options(&mut self, slice: usize, items: Vec<RingItem>) {
+        self.switch_fan(slice);
+        let same = self.fan.as_ref().is_some_and(|fan| {
+            fan.slice == slice
+                && fan
+                    .items
+                    .iter()
+                    .map(|item| item.action)
+                    .eq(items.iter().map(|item| item.action))
+        });
+        if let Some(fan) = self.fan.as_mut().filter(|_| same) {
+            fan.items = items;
+        } else {
+            let (start, end) = self.ring.slice_angles(slice);
+            self.fan = Some(OptionFan {
+                slice,
+                fan: Fan {
+                    middle: (start + end) / 2.0,
+                    orbit: self.ring.outer_radius + OPTION_DISTANCE + OPTION_RADIUS,
+                    radius: OPTION_RADIUS,
+                    gap: OPTION_GAP,
+                    reach: OPTION_DISTANCE + OPTION_RADIUS,
+                    count: items.len(),
+                },
+                items,
+                openness: Glide::resting(0.0),
+                highlight_angle: Glide::resting(0.0),
+                highlight: Glide::resting(0.0),
+            });
+        }
+        self.move_fan(1.0);
+    }
+
+    fn switch_fan(&mut self, slice: usize) {
+        if self.fan.as_ref().is_some_and(|fan| fan.slice == slice) {
+            return;
+        }
+        self.move_fan(0.0);
+        let length = self.motion_time(GLIDE_TIME);
+        let now = Instant::now();
+        if let Some(mut fan) = self.fan.take() {
+            fan.highlight(None, length, now);
+            self.closing_fans.push(fan);
+        }
+        self.closing_fans.retain(|fan| fan.is_moving(now));
+        let returning = self.closing_fans.iter().position(|fan| fan.slice == slice);
+        self.fan = returning.map(|index| self.closing_fans.remove(index));
+    }
+
+    fn close_options(&mut self) {
+        self.option = None;
+        self.move_fan(0.0);
+    }
+
+    fn move_fan(&mut self, openness: f32) {
+        let length = self.motion_time(FAN_TIME);
+        if let Some(fan) = &mut self.fan {
+            fan.openness.move_to(openness, length, Instant::now());
+        }
+    }
+
+    fn motion_time(&self, length: Duration) -> Duration {
+        if self.animates_items {
+            length
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    fn target_at(&self, position: Point<Pixels>) -> Target {
+        let dx = position.x.as_f32() - self.center;
+        let dy = position.y.as_f32() - self.center;
+        if dx.hypot(dy) < self.ring.inner_radius {
+            return Target::Hub;
+        }
+        if let Some(slice) = self.ring.slice_at(dx, dy) {
+            return Target::Slice(slice);
+        }
+        self.open_fan()
+            .and_then(|fan| fan.fan.option_at(dx, dy))
+            .map_or(Target::Outside, Target::Option)
+    }
+
+    fn action_at(&self, position: Point<Pixels>) -> Option<RingAction> {
+        match self.target_at(position) {
+            Target::Slice(slice) if !self.holds_options => Some(self.items[slice].action),
+            Target::Option(option) => Some(self.options()[option].action),
+            _ => None,
+        }
     }
 
     fn mouse_moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -222,10 +495,11 @@ impl RingView {
     }
 
     fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        self.point_at(Some(window.mouse_position()), cx);
-        if let Some(slice) = self.selected {
+        let position = window.mouse_position();
+        self.point_at(Some(position), cx);
+        if let Some(action) = self.action_at(position) {
             cx.emit(RingEvent::Dropped {
-                action: self.items[slice].action,
+                action,
                 paths: paths.paths().to_vec(),
             });
         }
@@ -234,12 +508,10 @@ impl RingView {
     fn clicked(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let position = window.mouse_position();
         self.point_at(Some(position), cx);
-        let radius = self.ring.outer_radius;
-        let distance = (position.x.as_f32() - radius).hypot(position.y.as_f32() - radius);
-        if let Some(slice) = self.selected {
-            cx.emit(RingEvent::Picked(self.items[slice].action));
-        } else if distance < self.ring.inner_radius {
+        if self.target_at(position) == Target::Hub {
             cx.emit(RingEvent::HubClicked);
+        } else if let Some(action) = self.action_at(position) {
+            cx.emit(RingEvent::Picked(action));
         }
     }
 }
@@ -361,11 +633,11 @@ fn paint_effect(ring: Ring, effect: Effect, bounds: Bounds<Pixels>, window: &mut
     }
 }
 
-fn circle(center: f32, radius: f32) -> gpui::Div {
+fn circle(center: Point<f32>, radius: f32) -> gpui::Div {
     div()
         .absolute()
-        .left(px(center - radius))
-        .top(px(center - radius))
+        .left(px(center.x - radius))
+        .top(px(center.y - radius))
         .size(px(radius * 2.0))
         .rounded(px(radius))
 }
@@ -373,7 +645,8 @@ fn circle(center: f32, radius: f32) -> gpui::Div {
 impl Render for RingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = self.scale;
-        let center = self.ring.outer_radius;
+        let center = self.center;
+        let middle = point(center, center);
         let ring = Ring {
             inner_radius: self.ring.inner_radius * scale,
             outer_radius: self.ring.outer_radius * scale,
@@ -388,10 +661,23 @@ impl Render for RingView {
             window.request_animation_frame();
         }
 
+        let options = self
+            .closing_fans
+            .iter()
+            .chain(&self.fan)
+            .flat_map(|fan| fan.render(center, self.ring.outer_radius, scale, Instant::now()))
+            .collect::<Vec<_>>();
+        let hub_label = match self.option {
+            Some(option) => self.options().get(option),
+            None => selected.map(|slice| &self.items[slice]),
+        }
+        .map(|item| item.label.clone());
         let icons = self.items.iter().enumerate().map(|(slice, item)| {
             let (dx, dy) = ring.slice_center(slice);
             let color = if selected == Some(slice) {
                 rgba(0xffffffff)
+            } else if self.holds_options {
+                rgba(0xffffff4d)
             } else {
                 rgba(0xffffffb3)
             };
@@ -423,7 +709,7 @@ impl Render for RingView {
                 .justify_center()
                 .child(glyph)
         });
-        let hub = circle(center, ring.inner_radius)
+        let hub = circle(middle, ring.inner_radius)
             .flex()
             .flex_col()
             .items_center()
@@ -435,9 +721,10 @@ impl Render for RingView {
             .border_color(rgba(0xffffff26))
             .text_color(rgba(0xffffffe6))
             .text_size(px(13.0 * scale))
+            .line_height(relative(1.25))
             .font_weight(FontWeight::SEMIBOLD)
             .children(self.checkmark(scale))
-            .children(selected.map(|slice| self.items[slice].label.clone()))
+            .children(hub_label)
             .children(self.status.clone().map(|status| {
                 div()
                     .text_size(px(11.0 * scale))
@@ -458,7 +745,8 @@ impl Render for RingView {
             }))
             .on_drop(cx.listener(Self::dropped))
             .on_click(cx.listener(Self::clicked))
-            .child(circle(center, radius).bg(rgba(0x1c1c1e99)))
+            .children(options)
+            .child(circle(middle, radius).bg(rgba(0x1c1c1e99)))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -476,12 +764,12 @@ impl Render for RingView {
                 .size_full(),
             )
             .child(
-                circle(center, radius)
+                circle(middle, radius)
                     .border_1()
                     .border_color(rgba(0x00000080)),
             )
             .child(
-                circle(center, radius - 1.0)
+                circle(middle, radius - 1.0)
                     .border_1()
                     .border_color(rgba(0xffffff33)),
             )

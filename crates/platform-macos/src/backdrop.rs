@@ -17,10 +17,11 @@ pub struct RingBackdrop {
     window: Retained<NSWindow>,
     material: Material,
     bounds: NSRect,
+    diameter: f64,
 }
 
 impl RingBackdrop {
-    pub fn attach(window: &impl HasWindowHandle) -> Option<Self> {
+    pub fn attach(window: &impl HasWindowHandle, diameter: f32) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
             return None;
@@ -47,17 +48,15 @@ impl RingBackdrop {
             window,
             material,
             bounds,
+            diameter: diameter.into(),
         };
         backdrop.pose(1.0, 1.0);
         Some(backdrop)
     }
 
     pub fn pose(&self, scale: f32, opacity: f32) {
-        let scale = f64::from(scale);
-        let size = NSSize::new(
-            self.bounds.size.width * scale,
-            self.bounds.size.height * scale,
-        );
+        let side = self.diameter * f64::from(scale);
+        let size = NSSize::new(side, side);
         let origin = NSPoint::new(
             (self.bounds.size.width - size.width) / 2.0,
             (self.bounds.size.height - size.height) / 2.0,

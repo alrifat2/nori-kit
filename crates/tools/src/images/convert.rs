@@ -24,7 +24,7 @@ impl ImageFormat {
         }
     }
 
-    fn extension(self) -> &'static str {
+    pub(super) fn extension(self) -> &'static str {
         match self {
             Self::Heic => "heic",
             Self::Jpeg => "jpg",
@@ -32,7 +32,13 @@ impl ImageFormat {
         }
     }
 
-    fn type_identifier(self) -> &'static str {
+    pub(super) fn from_type_identifier(identifier: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|format| format.type_identifier() == identifier)
+    }
+
+    pub(super) fn type_identifier(self) -> &'static str {
         match self {
             Self::Heic => "public.heic",
             Self::Jpeg => "public.jpeg",

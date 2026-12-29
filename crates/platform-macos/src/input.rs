@@ -29,6 +29,8 @@ pub struct CursorPosition {
     pub display_id: u32,
     pub x: f64,
     pub y: f64,
+    pub screen_width: f64,
+    pub screen_height: f64,
 }
 
 pub fn cursor_position() -> Option<CursorPosition> {
@@ -49,5 +51,7 @@ pub fn cursor_position() -> Option<CursorPosition> {
         display_id,
         x: mouse.x - frame.origin.x,
         y: frame.origin.y + frame.size.height - mouse.y,
+        screen_width: frame.size.width,
+        screen_height: frame.size.height,
     })
 }

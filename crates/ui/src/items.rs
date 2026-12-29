@@ -4,6 +4,7 @@ use nori_tools::images::convert::ImageFormat;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingAction {
     Convert,
+    Compress,
     ComingSoon,
     ConvertTo(ImageFormat),
 }
@@ -13,6 +14,7 @@ pub struct RingItem {
     pub label: SharedString,
     pub icon: Option<&'static [u8]>,
     pub action: RingAction,
+    pub options: Vec<RingItem>,
 }
 
 macro_rules! item {
@@ -21,14 +23,18 @@ macro_rules! item {
             label: $label.into(),
             icon: Some(include_bytes!(concat!("../assets/lucide/", $icon, ".svg"))),
             action: RingAction::$action,
+            options: Vec::new(),
         }
     };
 }
 
 pub fn default_items() -> Vec<RingItem> {
     vec![
-        item!("Convert", "replace", Convert),
-        item!("Compress", "shrink", ComingSoon),
+        RingItem {
+            options: ImageFormat::ALL.map(format_item).to_vec(),
+            ..item!("Convert", "replace", Convert)
+        },
+        item!("Compress", "shrink", Compress),
         item!("Resize", "scaling", ComingSoon),
         item!("Rename", "text-cursor-input", ComingSoon),
         item!("Copy Text", "scan-text", ComingSoon),
@@ -38,13 +44,15 @@ pub fn default_items() -> Vec<RingItem> {
     ]
 }
 
-pub fn format_items(formats: impl IntoIterator<Item = ImageFormat>) -> Vec<RingItem> {
-    formats
-        .into_iter()
-        .map(|format| RingItem {
-            label: format.name().into(),
-            icon: None,
-            action: RingAction::ConvertTo(format),
-        })
-        .collect()
+fn format_item(format: ImageFormat) -> RingItem {
+    text_item(format.name(), RingAction::ConvertTo(format))
+}
+
+fn text_item(label: &'static str, action: RingAction) -> RingItem {
+    RingItem {
+        label: label.into(),
+        icon: None,
+        action,
+        options: Vec::new(),
+    }
 }

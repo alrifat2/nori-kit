@@ -4,10 +4,9 @@ use gpui::{
     Context, Entity, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Render, Window,
     div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
-use nori_tools::images::convert::ImageFormat;
 use nori_ui::{
-    items::{default_items, format_items},
-    overlay::{INNER_RADIUS, OUTER_RADIUS},
+    items::{RingAction, default_items},
+    overlay::{CANVAS_RADIUS, INNER_RADIUS, OUTER_RADIUS},
     ring::RingView,
 };
 
@@ -32,7 +31,7 @@ fn main() {
         Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    let side = px(OUTER_RADIUS * 2.0);
+    let side = px(CANVAS_RADIUS * 2.0);
     let window = cx
         .open_window(size(side, side), |_, cx| {
             let ring = cx.new(|_| RingView::new(INNER_RADIUS, OUTER_RADIUS, default_items()));
@@ -43,7 +42,7 @@ fn main() {
     cx.update_window(window.into(), |_, window, cx| {
         window.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent {
-                position: point(px(OUTER_RADIUS + 36.0), px(OUTER_RADIUS + 88.0)),
+                position: point(px(CANVAS_RADIUS + 36.0), px(CANVAS_RADIUS + 88.0)),
                 pressed_button: None,
                 modifiers: Modifiers::default(),
             }),
@@ -57,11 +56,11 @@ fn main() {
         .save(Path::new(env!("CARGO_TARGET_TMPDIR")).join("ring.png"))
         .unwrap();
 
-    let scale = image.width() as f32 / (OUTER_RADIUS * 2.0);
+    let scale = image.width() as f32 / (CANVAS_RADIUS * 2.0);
     let brightness = |dx: f32, dy: f32| -> u32 {
         let pixel = image.get_pixel(
-            ((OUTER_RADIUS + dx) * scale) as u32,
-            ((OUTER_RADIUS + dy) * scale) as u32,
+            ((CANVAS_RADIUS + dx) * scale) as u32,
+            ((CANVAS_RADIUS + dy) * scale) as u32,
         );
         pixel.0[..3].iter().map(|&channel| u32::from(channel)).sum()
     };
@@ -69,6 +68,37 @@ fn main() {
         brightness(20.0, 120.0) > brightness(-20.0, 120.0) + 60,
         "the hovered slice should be highlighted"
     );
+
+    let mut hover = |name: &str, dx: f32, dy: f32, wait: u64| {
+        cx.update_window(window.into(), |view, window, cx| {
+            let ring = view.downcast::<Backdrop>().unwrap().read(cx).0.clone();
+            if name == "options-opening" {
+                ring.update(cx, |ring, cx| ring.pop_items(cx));
+            }
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(CANVAS_RADIUS + dx), px(CANVAS_RADIUS + dy)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(wait));
+        cx.update_window(window.into(), |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ring-{name}.png")))
+            .unwrap();
+    };
+    hover("options-opening", 38.0, -92.0, 60);
+    hover("options", 69.0, -166.0, 500);
+    hover("options-gliding", 121.0, -133.0, 40);
+    hover("options-moved", 121.0, -133.0, 400);
+    hover("options-closing", 92.0, 38.0, 60);
 
     let mut capture = |name: &str, change: fn(&mut RingView, &mut Context<RingView>), wait: u64| {
         cx.update_window(window.into(), |view, _, cx| {
@@ -94,12 +124,12 @@ fn main() {
         110,
     );
     capture(
-        "formats",
+        "held",
         |ring, cx| {
             ring.set_scale(1.0, cx);
-            ring.show(format_items(ImageFormat::ALL), "3 images", cx);
+            ring.hold_options(RingAction::Convert, None, "12 images", cx);
         },
-        400,
+        600,
     );
     capture(
         "working",
@@ -109,5 +139,9 @@ fn main() {
         },
         100,
     );
-    capture("done", |ring, cx| ring.celebrate("3 converted", cx), 420);
+    capture(
+        "done",
+        |ring, cx| ring.celebrate("12 images, 148.2 MB → 112.4 MB", cx),
+        420,
+    );
 }
