@@ -4,6 +4,7 @@ const WIDE: PixelSize = PixelSize {
     width: 400,
     height: 200,
 };
+const ROOM: (f32, f32) = (400.0, 200.0);
 const FRAME: CropFrame = CropFrame {
     x: 100.0,
     y: 50.0,
@@ -22,7 +23,7 @@ fn grips() -> impl Iterator<Item = CropGrip> {
 #[test]
 fn frames_start_as_large_as_the_shape_allows() {
     assert_eq!(
-        CropFrame::largest(WIDE, None).to_pixels(WIDE),
+        CropFrame::largest(ROOM, None).to_pixels(WIDE),
         PixelRect {
             x: 0,
             y: 0,
@@ -31,7 +32,7 @@ fn frames_start_as_large_as_the_shape_allows() {
         }
     );
     assert_eq!(
-        CropFrame::largest(WIDE, Some(1.0)).to_pixels(WIDE),
+        CropFrame::largest(ROOM, Some(1.0)).to_pixels(WIDE),
         PixelRect {
             x: 100,
             y: 0,
@@ -75,7 +76,7 @@ fn tiny_frames_can_still_be_moved() {
 #[test]
 fn dragging_a_corner_keeps_the_opposite_corner() {
     let grip = CropGrip::Edges { x: -1, y: -1 };
-    let frame = FRAME.dragged(grip, 20.0, 10.0, WIDE, None, 16.0);
+    let frame = FRAME.dragged(grip, 20.0, 10.0, ROOM, None, 16.0);
     assert_eq!((frame.x, frame.y), (120.0, 60.0));
     assert_eq!((frame.width, frame.height), (140.0, 80.0));
 }
@@ -83,18 +84,18 @@ fn dragging_a_corner_keeps_the_opposite_corner() {
 #[test]
 fn every_drag_stays_inside_and_keeps_its_shape() {
     for ratio in [None, Some(1.0), Some(16.0 / 9.0)] {
-        let start = CropFrame::largest(WIDE, ratio).dragged(
+        let start = CropFrame::largest(ROOM, ratio).dragged(
             CropGrip::Edges { x: 1, y: 1 },
             -90.0,
             -90.0,
-            WIDE,
+            ROOM,
             ratio,
             16.0,
         );
         for grip in grips() {
             for dx in [-900.0, -30.0, 0.0, 30.0, 900.0] {
                 for dy in [-900.0, -30.0, 0.0, 30.0, 900.0] {
-                    let frame = start.dragged(grip, dx, dy, WIDE, ratio, 16.0);
+                    let frame = start.dragged(grip, dx, dy, ROOM, ratio, 16.0);
                     assert!(frame.to_pixels(WIDE).fits(WIDE));
                     assert!(frame.x >= -0.01 && frame.x + frame.width <= 400.01);
                     assert!(frame.y >= -0.01 && frame.y + frame.height <= 200.01);

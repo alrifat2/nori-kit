@@ -1,21 +1,25 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use nori_core::{
-    crop::{PixelRect, PixelSize},
+    crop::PixelSize,
+    crop_board::CropEdit,
     output::{OutputNames, StagedOutputs},
     tool::{CancelToken, Outcome, Plan, PlannedFile, Tool, ToolError},
 };
-use nori_platform_macos::image::{crop_image, image_info, preview_png, shown_size};
+use nori_platform_macos::image::{Preview, crop_image, image_info, shown_size};
 
 use super::{convert::ImageFormat, with_suffix};
 
-const PREVIEW_SIDE: u32 = 2400;
+const PREVIEW_SIDE: u32 = 4096;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct CropSource {
     pub path: PathBuf,
     pub size: PixelSize,
-    pub preview_png: Vec<u8>,
+    pub preview: Arc<Preview>,
 }
 
 pub fn load_crop_source(inputs: &[PathBuf]) -> Result<CropSource, ToolError> {
@@ -24,12 +28,12 @@ pub fn load_crop_source(inputs: &[PathBuf]) -> Result<CropSource, ToolError> {
     Ok(CropSource {
         path: path.to_owned(),
         size: shown_size(path).map_err(failed)?,
-        preview_png: preview_png(path, PREVIEW_SIDE).map_err(failed)?,
+        preview: Arc::new(Preview::load(path, PREVIEW_SIDE).map_err(failed)?),
     })
 }
 
 pub struct CropImage {
-    pub area: PixelRect,
+    pub edit: CropEdit,
 }
 
 impl Tool for CropImage {
@@ -44,7 +48,7 @@ impl Tool for CropImage {
     fn plan(&self, inputs: &[PathBuf]) -> Result<Plan, ToolError> {
         let (input, format) = croppable(inputs)?;
         let size = shown_size(input).map_err(|error| ToolError::io(input, error))?;
-        if !self.area.fits(size) {
+        if !self.edit.fits(size) {
             return Err(ToolError::Failed("Outside the image".into()));
         }
         let extension = input
@@ -52,7 +56,7 @@ impl Tool for CropImage {
             .and_then(|extension| extension.to_str())
             .unwrap_or(format.extension());
         Ok(Plan {
-            summary: format!("{} × {}", self.area.width, self.area.height),
+            summary: format!("{} × {}", self.edit.size.width, self.edit.size.height),
             files: vec![PlannedFile {
                 input: input.to_owned(),
                 output: OutputNames::default().beside(&with_suffix(input, "cropped"), extension),
@@ -72,8 +76,13 @@ impl Tool for CropImage {
             cancel.check()?;
             let (_, format) = croppable(std::slice::from_ref(&file.input))?;
             let temporary = outputs.stage(&file.output)?;
-            crop_image(&file.input, &temporary, format.type_identifier(), self.area)
-                .map_err(|error| ToolError::io(&file.input, error))?;
+            crop_image(
+                &file.input,
+                &temporary,
+                format.type_identifier(),
+                &self.edit,
+            )
+            .map_err(|error| ToolError::io(&file.input, error))?;
         }
         progress(1.0);
         cancel.check()?;

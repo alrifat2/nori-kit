@@ -27,7 +27,13 @@ fn main() {
             cx.new(|cx| CropEditor::new(request, layout, true, window, cx))
         })
         .unwrap();
-    for name in ["crop", "crop-reshaping", "crop-dragging"] {
+    for name in [
+        "crop",
+        "crop-reshaping",
+        "crop-dragging",
+        "crop-straightened",
+        "crop-turned",
+    ] {
         if name == "crop-dragging" {
             let frame = window
                 .update(&mut cx, |editor, _, _| editor.frame())
@@ -62,7 +68,28 @@ fn main() {
                 })
                 .unwrap();
         }
-        let frames = if name == "crop-reshaping" { 2 } else { 12 };
+        if name == "crop-straightened" {
+            let hover = PlatformInput::MouseMove(MouseMoveEvent {
+                position: layout.dial_center(),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_event(hover, cx);
+            })
+            .unwrap();
+        }
+        window
+            .update(&mut cx, |editor, _, cx| match name {
+                "crop-straightened" => {
+                    editor.straighten(12.0, cx);
+                    editor.zoom(1.8, None, cx);
+                }
+                "crop-turned" => editor.turn(cx),
+                _ => {}
+            })
+            .unwrap();
+        let frames = if name == "crop-reshaping" { 2 } else { 16 };
         for _ in 0..frames {
             std::thread::sleep(Duration::from_millis(20));
             cx.advance_clock(Duration::from_millis(20));

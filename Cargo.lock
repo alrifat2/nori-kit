@@ -3023,8 +3023,10 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-image-io",
+ "objc2-vision",
  "raw-window-handle",
 ]
 
@@ -3043,6 +3045,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "image",
  "nori-core",
  "nori-platform-macos",
  "nori-tools",
@@ -3511,6 +3514,18 @@ dependencies = [
  "bitflags",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-vision"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-graphics",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
 ]
 

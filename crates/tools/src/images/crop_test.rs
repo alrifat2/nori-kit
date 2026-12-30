@@ -5,11 +5,13 @@ use std::{
 
 use super::*;
 
-const AREA: PixelRect = PixelRect {
-    x: 2,
-    y: 1,
-    width: 6,
-    height: 4,
+const EDIT: CropEdit = CropEdit {
+    degrees: 0.0,
+    center: (4.0, 3.0),
+    size: PixelSize {
+        width: 6,
+        height: 4,
+    },
 };
 
 struct Folder(PathBuf);
@@ -55,7 +57,7 @@ fn plan_describes_the_crop_without_touching_the_folder() {
         ("transparent.png", "a.png"),
         ("transparent.png", "a cropped.png"),
     ]);
-    let plan = CropImage { area: AREA }
+    let plan = CropImage { edit: EDIT }
         .plan(&[folder.path("a.png")])
         .unwrap();
     assert_eq!(plan.summary, "6 × 4");
@@ -67,7 +69,7 @@ fn plan_describes_the_crop_without_touching_the_folder() {
 fn plan_rejects_what_cannot_be_cropped() {
     let folder = Folder::with(&[("transparent.png", "a.png"), ("animated.gif", "a.gif")]);
     fs::write(folder.path("notes.txt"), "not an image").unwrap();
-    let tool = CropImage { area: AREA };
+    let tool = CropImage { edit: EDIT };
     let message = |inputs: &[PathBuf]| tool.plan(inputs).unwrap_err().to_string();
     assert!(matches!(tool.plan(&[]), Err(ToolError::NoInputs)));
     assert!(matches!(
@@ -80,7 +82,10 @@ fn plan_rejects_what_cannot_be_cropped() {
         "One image only"
     );
     let outside = CropImage {
-        area: PixelRect { x: 11, ..AREA },
+        edit: CropEdit {
+            center: (40.0, 3.0),
+            ..EDIT
+        },
     };
     let error = outside.plan(&[folder.path("a.png")]).unwrap_err();
     assert_eq!(error.to_string(), "Outside the image");
@@ -91,7 +96,7 @@ fn crops_beside_the_original_in_the_same_format() {
     let folder = Folder::with(&[("transparent.png", "a.png"), ("geotagged.jpg", "b.JPG")]);
     let original = fs::read(folder.path("b.JPG")).unwrap();
     for name in ["a.png", "b.JPG"] {
-        let tool = CropImage { area: AREA };
+        let tool = CropImage { edit: EDIT };
         let plan = tool.plan(&[folder.path(name)]).unwrap();
         let outcome = tool.run(&plan, &|_| {}, &CancelToken::default()).unwrap();
         let output = &outcome.outputs[0];
@@ -112,7 +117,7 @@ fn crops_beside_the_original_in_the_same_format() {
 #[test]
 fn cancelling_or_failing_leaves_no_outputs() {
     let folder = Folder::with(&[("transparent.png", "a.png")]);
-    let tool = CropImage { area: AREA };
+    let tool = CropImage { edit: EDIT };
     let plan = tool.plan(&[folder.path("a.png")]).unwrap();
     let cancel = CancelToken::default();
     let cancelled = tool.run(&plan, &|_| cancel.cancel(), &cancel);
@@ -129,5 +134,5 @@ fn crop_sources_carry_the_upright_size_and_a_preview() {
     let folder = Folder::with(&[("geotagged.jpg", "a.jpg")]);
     let source = load_crop_source(&[folder.path("a.jpg")]).unwrap();
     assert_eq!((source.size.width, source.size.height), (8, 16));
-    assert!(source.preview_png.starts_with(b"\x89PNG"));
+    assert!(source.preview.draw(EDIT.placement(), EDIT.size).is_ok());
 }

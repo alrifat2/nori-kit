@@ -6,7 +6,13 @@ use nori_core::{
     job::{Job, JobEvent},
     tool::{Plan, Tool, ToolError},
 };
-use nori_tools::images::{compress::CompressImage, convert::ConvertImage, crop::load_crop_source};
+use nori_tools::{
+    files::trash::TrashFiles,
+    images::{
+        background::RemoveBackground, compress::CompressImage, convert::ConvertImage,
+        crop::load_crop_source,
+    },
+};
 
 use crate::{
     crop_editor::CropRequest,
@@ -36,6 +42,8 @@ fn tool_for(action: RingAction) -> Option<Arc<dyn Tool>> {
     match action {
         RingAction::ConvertTo(format) => Some(Arc::new(ConvertImage { format })),
         RingAction::Compress => Some(Arc::new(CompressImage)),
+        RingAction::Background => Some(Arc::new(RemoveBackground)),
+        RingAction::Trash => Some(Arc::new(TrashFiles)),
         RingAction::Convert | RingAction::Crop | RingAction::ComingSoon => None,
     }
 }
@@ -217,9 +225,12 @@ impl Session {
     }
 
     fn run(&mut self, action: RingAction, tool: Arc<dyn Tool>, plan: Plan, cx: &mut Context<Self>) {
+        let planned = plan.files.len();
         let (working, done) = match action {
             RingAction::Compress => ("Compressing", plan.summary.clone()),
-            _ => ("Converting", format!("{} converted", plan.files.len())),
+            RingAction::Background => ("Removing", "Background removed".into()),
+            RingAction::Trash => ("Moving", format!("{} trashed", plan.summary)),
+            _ => ("Converting", format!("{planned} converted")),
         };
         let (sender, mut events) = mpsc::unbounded();
         let job = Job::start(tool, plan, move |event| {
@@ -243,6 +254,10 @@ impl Session {
                             ring.set_status(format!("{:.0}%", fraction * 100.0), cx);
                         });
                     }
+                    JobEvent::Finished(Ok(outcome)) if outcome.outputs.len() < planned => {
+                        let finished = outcome.outputs.len();
+                        session.finish_with_message(format!("{finished} of {planned} done"), cx);
+                    }
                     JobEvent::Finished(Ok(_)) => session.succeeded(done.clone(), cx),
                     JobEvent::Finished(Err(error)) => session.finish_with_error(&error, cx),
                 });
@@ -262,6 +277,7 @@ impl Session {
             ToolError::Cancelled => "Cancelled",
             ToolError::Unsupported(_) => "Images only",
             ToolError::NoInputs => "No files",
+            ToolError::NoSubject => "No subject found",
             ToolError::Io { .. } | ToolError::Failed(_) => "Failed",
         };
         if !matches!(error, ToolError::Cancelled) {

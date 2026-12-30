@@ -13,6 +13,7 @@ nori-core = { path = "crates/core" }
 nori-platform-macos = { path = "crates/platform-macos" }
 nori-tools = { path = "crates/tools" }
 futures = "0.3"
+image = { version = "0.25", default-features = false }
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
 raw-window-handle = "0.6"
@@ -22,6 +23,8 @@ objc2-foundation = "=0.3.2"
 objc2-core-foundation = "=0.3.2"
 objc2-core-graphics = "=0.3.2"
 objc2-image-io = "=0.3.2"
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-vision = { version = "=0.3.2", default-features = false, features = ["std", "VNGenerateForegroundInstanceMaskRequest", "VNObservation", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-graphics", "objc2-core-video"] }
 block2 = "0.6"
 
 [workspace.lints.rust]

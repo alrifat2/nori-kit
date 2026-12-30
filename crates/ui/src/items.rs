@@ -6,6 +6,8 @@ pub enum RingAction {
     Convert,
     Compress,
     Crop,
+    Background,
+    Trash,
     ComingSoon,
     ConvertTo(ImageFormat),
 }
@@ -37,11 +39,11 @@ pub fn default_items() -> Vec<RingItem> {
         },
         item!("Compress", "shrink", Compress),
         item!("Crop", "crop", Crop),
-        item!("Rename", "text-cursor-input", ComingSoon),
+        item!("Background", "image-sparkles", Background),
         item!("Copy Text", "scan-text", ComingSoon),
         item!("Erase", "eraser", ComingSoon),
         item!("Share", "share", ComingSoon),
-        item!("Trash", "trash-2", ComingSoon),
+        item!("Trash", "trash-2", Trash),
     ]
 }
 

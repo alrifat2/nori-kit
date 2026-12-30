@@ -64,6 +64,7 @@ impl CancelToken {
 pub enum ToolError {
     NoInputs,
     Unsupported(PathBuf),
+    NoSubject,
     Cancelled,
     Io { path: PathBuf, source: io::Error },
     Failed(String),
@@ -83,6 +84,7 @@ impl fmt::Display for ToolError {
         match self {
             Self::NoInputs => write!(f, "no files to work on"),
             Self::Unsupported(path) => write!(f, "unsupported file: {}", path.display()),
+            Self::NoSubject => write!(f, "no subject found"),
             Self::Cancelled => write!(f, "cancelled"),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Failed(message) => f.write_str(message),

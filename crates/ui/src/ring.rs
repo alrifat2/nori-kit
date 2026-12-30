@@ -724,7 +724,7 @@ impl Render for RingView {
             .line_height(relative(1.25))
             .font_weight(FontWeight::SEMIBOLD)
             .children(self.checkmark(scale))
-            .children(hub_label)
+            .children(hub_label.map(|label| div().whitespace_nowrap().child(label)))
             .children(self.status.clone().map(|status| {
                 div()
                     .text_size(px(11.0 * scale))

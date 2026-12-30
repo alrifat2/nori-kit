@@ -1,4 +1,5 @@
 pub mod crop;
+pub mod crop_board;
 pub mod drag;
 pub mod geometry;
 pub mod job;

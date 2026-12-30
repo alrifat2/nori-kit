@@ -22,6 +22,7 @@ nori-core.workspace = true
 nori-platform-macos.workspace = true
 nori-tools.workspace = true
 futures.workspace = true
+image.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["font-kit"] }
 

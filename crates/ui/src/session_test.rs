@@ -9,7 +9,7 @@ use std::{
 
 use gpui::{AppContext, TestAppContext};
 
-use nori_platform_macos::image::convert_image;
+use nori_platform_macos::{image::convert_image, trash::trash_folder};
 
 use nori_tools::images::convert::ImageFormat;
 
@@ -143,6 +143,7 @@ fn other_files_and_tools_show_a_message_then_close(cx: &mut TestAppContext) {
     for (action, message) in [
         (RingAction::Convert, "Images only"),
         (RingAction::Compress, "Images only"),
+        (RingAction::Background, "Images only"),
         (RingAction::ComingSoon, "Coming soon"),
     ] {
         let harness = Harness::new(cx);
@@ -245,4 +246,39 @@ fn dropping_on_crop_asks_for_the_editor_and_closes(cx: &mut TestAppContext) {
     harness.drop_on(RingAction::Crop, folder.0.join("notes.txt"), cx);
     harness.wait_while_busy(cx);
     assert_eq!(harness.status(cx), "Images only");
+}
+
+#[gpui::test]
+fn dropping_on_trash_moves_the_file_there(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let name = format!("{}.txt", folder.0.file_name().unwrap().to_str().unwrap());
+    let file = folder.0.join(&name);
+    fs::write(&file, "text").unwrap();
+    let trashed = trash_folder(&file).unwrap().join(name);
+    let harness = Harness::new(cx);
+    harness.drop_on(RingAction::Trash, file.clone(), cx);
+    harness.wait_while_busy(cx);
+    let contents = fs::read_to_string(&trashed);
+    let _ = fs::remove_file(trashed);
+    assert_eq!(contents.unwrap(), "text");
+    assert!(!file.exists());
+    assert_eq!(harness.status(cx), "1 item trashed");
+}
+
+#[gpui::test]
+fn dropping_on_background_saves_a_cutout_or_says_why_not(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ball.png");
+    fs::copy(fixture, folder.0.join("ball.png")).unwrap();
+    for (name, message, saves) in [
+        ("ball.png", "Background removed", true),
+        ("a.png", "No subject found", false),
+    ] {
+        let harness = Harness::new(cx);
+        harness.drop_on(RingAction::Background, folder.0.join(name), cx);
+        harness.wait_while_busy(cx);
+        assert_eq!(harness.status(cx), message);
+        let output = folder.0.join(name.replace(".png", " no background.png"));
+        assert_eq!(output.exists(), saves);
+    }
 }

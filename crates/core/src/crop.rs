@@ -101,8 +101,7 @@ pub struct CropFrame {
 }
 
 impl CropFrame {
-    pub fn largest(size: PixelSize, ratio: Option<f32>) -> Self {
-        let (full_width, full_height) = (size.width as f32, size.height as f32);
+    pub fn largest((full_width, full_height): (f32, f32), ratio: Option<f32>) -> Self {
         let ratio = ratio.unwrap_or(full_width / full_height);
         let width = full_width.min(full_height * ratio);
         let height = full_height.min(full_width / ratio);
@@ -141,11 +140,10 @@ impl CropFrame {
         grip: CropGrip,
         dx: f32,
         dy: f32,
-        size: PixelSize,
+        (full_width, full_height): (f32, f32),
         ratio: Option<f32>,
         smallest: f32,
     ) -> Self {
-        let (full_width, full_height) = (size.width as f32, size.height as f32);
         let CropGrip::Edges { x, y } = grip else {
             return Self {
                 x: (self.x + dx).min(full_width - self.width).max(0.0),

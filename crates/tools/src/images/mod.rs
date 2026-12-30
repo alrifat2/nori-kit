@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+pub mod background;
 pub mod compress;
 pub mod convert;
 pub mod crop;

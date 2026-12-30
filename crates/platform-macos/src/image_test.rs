@@ -1,7 +1,12 @@
 use std::{fs, path::PathBuf};
 
 use objc2_core_foundation::CFString;
-use objc2_image_io::{kCGImagePropertyGPSDictionary, kCGImagePropertyGPSLatitude};
+use objc2_image_io::{
+    kCGImagePropertyGPSDictionary, kCGImagePropertyGPSLatitude, kCGImagePropertyTIFFDictionary,
+    kCGImagePropertyTIFFOrientation,
+};
+
+use nori_core::crop::PixelRect;
 
 use super::*;
 
@@ -100,22 +105,31 @@ fn oriented_copy(input: &Path, output: &Path, orientation: i32) {
     encode_pixels(&image, destination, options.as_opaque()).unwrap();
 }
 
-fn middle_color(png: &[u8], name: &str) -> [bool; 3] {
-    let (image, plain) = (
-        output(&format!("{name}.png")),
-        output(&format!("{name}.bmp")),
-    );
-    fs::write(&image, png).unwrap();
-    convert_image(&image, &plain, "com.microsoft.bmp").unwrap();
-    let bytes = fs::read(&plain).unwrap();
-    fs::remove_file(image).unwrap();
-    fs::remove_file(plain).unwrap();
-    let field = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    let depth = u16::from_le_bytes(bytes[28..30].try_into().unwrap()) as usize / 8;
-    let (start, width, height) = (field(10) as usize, field(18) as usize, field(22));
-    let stride = (width * depth).next_multiple_of(4);
-    let middle = start + stride * (height.unsigned_abs() as usize / 2) + depth * (width / 2);
-    [0, 1, 2].map(|channel| bytes[middle + channel] > 127)
+fn whole(path: &Path) -> (PixelSize, Vec<u8>) {
+    let size = shown_size(path).unwrap();
+    let area = PixelRect {
+        x: 0,
+        y: 0,
+        width: size.width,
+        height: size.height,
+    };
+    let placement = CropEdit::plain(area, size).placement();
+    let preview = Preview::load(path, 1000).unwrap();
+    (size, preview.draw(placement, size).unwrap())
+}
+
+fn color_at(size: PixelSize, bytes: &[u8], x: u32, y: u32) -> [bool; 3] {
+    let start = ((y * size.width + x) * 4) as usize;
+    [0, 1, 2].map(|channel| bytes[start + channel] > 127)
+}
+
+fn middle_color(path: &Path) -> [bool; 3] {
+    let (size, bytes) = whole(path);
+    color_at(size, &bytes, size.width / 2, size.height / 2)
+}
+
+fn stored_colors() -> [[bool; 3]; 4] {
+    QUADRANTS.map(|color| color.map(|channel| channel > 127))
 }
 
 #[test]
@@ -146,13 +160,13 @@ fn crops_what_is_shown_in_every_orientation() {
                 width: whole.width / 2,
                 height: whole.height / 2,
             };
-            crop_image(&turned, &cropped, PNG_TYPE, area).unwrap();
+            let edit = CropEdit::plain(area, shown);
+            crop_image(&turned, &cropped, PNG_TYPE, &edit).unwrap();
             let size = shown_size(&cropped).unwrap();
             assert_eq!((size.width, size.height), (area.width, area.height));
-            let name = format!("crop-{orientation}-{x}{y}");
-            colors.push(middle_color(&preview_png(&cropped, 100).unwrap(), &name));
+            colors.push(middle_color(&cropped));
         }
-        let stored = QUADRANTS.map(|color| color.map(|channel| channel > 127));
+        let stored = stored_colors();
         let order = match orientation {
             1 => [0, 1, 2, 3],
             2 => [1, 0, 3, 2],
@@ -183,7 +197,9 @@ fn cropping_keeps_location() {
         width: 5,
         height: 9,
     };
-    crop_image(&fixture("geotagged.jpg"), &output, "public.jpeg", area).unwrap();
+    let input = fixture("geotagged.jpg");
+    let edit = CropEdit::plain(area, shown_size(&input).unwrap());
+    crop_image(&input, &output, "public.jpeg", &edit).unwrap();
     let source = open(&output).unwrap();
     let properties = unsafe { source.properties_at_index(0, None) }.unwrap();
     let properties = unsafe { properties.cast_unchecked::<CFString, CFType>() };
@@ -191,4 +207,106 @@ fn cropping_keeps_location() {
     fs::remove_file(output).unwrap();
     assert!(properties.contains_key(unsafe { kCGImagePropertyGPSDictionary }));
     assert_eq!((size.width, size.height), (5, 9));
+}
+
+#[test]
+fn turning_is_exact_in_every_orientation() {
+    let (plain, turned, done) = (
+        output("turn.bmp"),
+        output("turn-input.png"),
+        output("turn-done.png"),
+    );
+    fs::write(&plain, bitmap(40, 24)).unwrap();
+    for orientation in 1..=8 {
+        oriented_copy(&plain, &turned, orientation);
+        let (shown, before) = whole(&turned);
+        let edit = CropEdit {
+            degrees: -90.0,
+            center: (shown.height as f32 / 2.0, shown.width as f32 / 2.0),
+            size: PixelSize {
+                width: shown.height,
+                height: shown.width,
+            },
+        };
+        crop_image(&turned, &done, PNG_TYPE, &edit).unwrap();
+        let (size, after) = whole(&done);
+        assert_eq!(size, edit.size);
+        for y in 0..size.height {
+            for x in 0..size.width {
+                assert_eq!(
+                    color_at(size, &after, x, y),
+                    color_at(shown, &before, shown.width - 1 - y, x),
+                    "{orientation}: {x} {y}"
+                );
+            }
+        }
+    }
+    for path in [plain, turned, done] {
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn the_preview_matches_the_saved_straightening() {
+    let (input, saved) = (output("tilt.bmp"), output("tilt.png"));
+    fs::write(&input, bitmap(200, 120)).unwrap();
+    let edit = CropEdit {
+        degrees: 20.0,
+        center: (52.0, 27.0),
+        size: PixelSize {
+            width: 90,
+            height: 60,
+        },
+    };
+    assert!(edit.fits(shown_size(&input).unwrap()));
+    crop_image(&input, &saved, PNG_TYPE, &edit).unwrap();
+    let (size, after) = whole(&saved);
+    let preview = Preview::load(&input, 1000).unwrap();
+    let drawn = preview.draw(edit.placement(), edit.size).unwrap();
+    assert_eq!(size, edit.size);
+    let differing = after
+        .iter()
+        .zip(&drawn)
+        .filter(|(a, b)| a.abs_diff(**b) > 60)
+        .count();
+    assert!(differing * 50 < after.len(), "{differing}");
+    assert!(after.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+
+    let (across, down) = 20f32.to_radians().sin_cos();
+    let below = (52.0 - across * 20.0, 27.0 + down * 20.0);
+    let color = |x: f32| color_at(size, &after, (below.0 + x) as u32, below.1 as u32);
+    let stored = stored_colors();
+    assert_eq!((color(-8.0), color(8.0)), (stored[2], stored[3]));
+    for path in [input, saved] {
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn rotated_photos_lose_their_old_orientation_and_keep_location() {
+    let output = output("rotated.jpg");
+    let edit = CropEdit {
+        degrees: -90.0,
+        center: (8.0, 4.0),
+        size: PixelSize {
+            width: 16,
+            height: 8,
+        },
+    };
+    crop_image(&fixture("geotagged.jpg"), &output, "public.jpeg", &edit).unwrap();
+    let source = open(&output).unwrap();
+    let properties = unsafe { source.properties_at_index(0, None) }.unwrap();
+    let properties = unsafe { properties.cast_unchecked::<CFString, CFType>() };
+    let layout = stored_layout(&source).unwrap();
+    let tiff = properties.get(unsafe { kCGImagePropertyTIFFDictionary });
+    let nested = tiff.and_then(|tiff| {
+        let tiff = tiff.downcast_ref::<CFDictionary>()?;
+        let tiff = unsafe { tiff.cast_unchecked::<CFString, CFType>() };
+        tiff.contains_key(unsafe { kCGImagePropertyTIFFOrientation })
+            .then(|| number(tiff, unsafe { kCGImagePropertyTIFFOrientation }))
+    });
+    fs::remove_file(output).unwrap();
+    assert_eq!((layout.orientation, layout.size), (1, edit.size));
+    assert!(nested.is_none_or(|orientation| orientation == 1.0));
+    assert!(properties.contains_key(unsafe { kCGImagePropertyGPSDictionary }));
 }

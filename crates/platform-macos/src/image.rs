@@ -1,23 +1,30 @@
 use std::{io, path::Path};
 
-use nori_core::crop::{PixelRect, PixelSize, swaps_sides};
+use nori_core::{
+    crop::{PixelSize, swaps_sides},
+    crop_board::{CropEdit, Placement},
+};
 use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{
     CFDictionary, CFMutableData, CFMutableDictionary, CFNumber, CFRetained, CFString, CFType,
-    CFURL, CGPoint, CGRect, CGSize, kCFBooleanTrue,
+    CFURL, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
-use objc2_core_graphics::{CGBitmapContextCreate, CGColor, CGContext, CGImage, CGImageAlphaInfo};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColor, CGColorSpace, CGColorSpaceModel,
+    CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGInterpolationQuality,
+    kCGColorSpaceSRGB,
+};
 use objc2_image_io::{
     CGImageDestination, CGImageSource, kCGImageDestinationBackgroundColor,
-    kCGImageDestinationLossyCompressionQuality, kCGImageDestinationOptimizeColorForSharing,
-    kCGImageDestinationPreserveGainMap, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
-    kCGImagePropertyPixelWidth, kCGImageSourceCreateThumbnailFromImageAlways,
-    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize,
+    kCGImageDestinationLossyCompressionQuality, kCGImageDestinationPreserveGainMap,
+    kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+    kCGImageSourceThumbnailMaxPixelSize,
 };
 
 const QUALITY: f64 = 0.9;
 const HEIC_TYPE: &str = "public.heic";
-const PNG_TYPE: &str = "public.png";
+pub(crate) const PNG_TYPE: &str = "public.png";
 const PDF_TYPE: &str = "com.adobe.pdf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,65 +107,105 @@ pub fn shown_size(path: &Path) -> io::Result<PixelSize> {
     })
 }
 
-pub fn preview_png(path: &Path, longest_side: u32) -> io::Result<Vec<u8>> {
-    autoreleasepool(|_| {
-        let source = open_image(path)?;
-        let side = CFNumber::new_i64(longest_side.into());
-        let options = unsafe {
-            let yes: &CFType = kCFBooleanTrue
-                .expect("CoreFoundation provides true")
-                .as_ref();
-            CFDictionary::<CFString, CFType>::from_slices(
-                &[
-                    kCGImageSourceCreateThumbnailFromImageAlways,
-                    kCGImageSourceCreateThumbnailWithTransform,
-                    kCGImageSourceThumbnailMaxPixelSize,
-                ],
-                &[yes, yes, side.as_ref()],
-            )
-        };
-        let image = unsafe {
-            source.thumbnail_at_index(source.primary_image_index(), Some(options.as_opaque()))
-        }
-        .ok_or_else(|| io::Error::other("the image cannot be read"))?;
-        let data = CFMutableData::new(None, 0).ok_or(io::ErrorKind::OutOfMemory)?;
-        let kind = CFString::from_static_str(PNG_TYPE);
-        let destination = unsafe { CGImageDestination::with_data(&data, &kind, 1, None) };
-        let colors = unsafe {
-            CFDictionary::<CFString, CFType>::from_slices(
-                &[kCGImageDestinationOptimizeColorForSharing],
-                &[kCFBooleanTrue
+pub struct Preview {
+    pixels: CFRetained<CGImage>,
+    reduction: f32,
+    opaque: bool,
+}
+
+impl Preview {
+    pub fn load(path: &Path, longest_side: u32) -> io::Result<Self> {
+        autoreleasepool(|_| {
+            let source = open_image(path)?;
+            let shown = stored_layout(&source)?.shown();
+            let side = CFNumber::new_i64(longest_side.into());
+            let options = unsafe {
+                let yes: &CFType = kCFBooleanTrue
                     .expect("CoreFoundation provides true")
-                    .as_ref()],
-            )
-        };
-        encode_pixels(&image, destination, colors.as_opaque())?;
-        Ok(data.to_vec())
-    })
+                    .as_ref();
+                CFDictionary::<CFString, CFType>::from_slices(
+                    &[
+                        kCGImageSourceCreateThumbnailFromImageAlways,
+                        kCGImageSourceCreateThumbnailWithTransform,
+                        kCGImageSourceThumbnailMaxPixelSize,
+                    ],
+                    &[yes, yes, side.as_ref()],
+                )
+            };
+            let image = unsafe {
+                source.thumbnail_at_index(source.primary_image_index(), Some(options.as_opaque()))
+            }
+            .ok_or_else(|| io::Error::other("the image cannot be read"))?;
+            let opaque = is_opaque(&image);
+            let (width, height) = pixel_sides(&image);
+            let mut bytes = vec![0; width * height * 4];
+            let context = screen_context(&mut bytes, width, height)?;
+            CGContext::draw_image(Some(&context), rect(0.0, 0.0, width, height), Some(&image));
+            Ok(Self {
+                pixels: CGBitmapContextCreateImage(Some(&context))
+                    .ok_or(io::ErrorKind::OutOfMemory)?,
+                reduction: shown.width.max(shown.height) as f32 / width.max(height) as f32,
+                opaque,
+            })
+        })
+    }
+
+    pub fn draw(&self, placement: Placement, size: PixelSize) -> io::Result<Vec<u8>> {
+        autoreleasepool(|_| {
+            let (width, height) = (size.width as usize, size.height as usize);
+            let mut bytes = vec![0; width * height * 4];
+            let context = screen_context(&mut bytes, width, height)?;
+            CGContext::set_interpolation_quality(Some(&context), CGInterpolationQuality::Low);
+            let placement = Placement {
+                scale: placement.scale * self.reduction,
+                ..placement
+            };
+            draw_placed(&context, &self.pixels, placement, size, 1);
+            drop(context);
+            if self.opaque {
+                return Ok(bytes);
+            }
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                let alpha = u32::from(pixel[3]);
+                if alpha > 0 && alpha < 255 {
+                    for channel in &mut pixel[..3] {
+                        *channel = (u32::from(*channel) * 255 / alpha).min(255) as u8;
+                    }
+                }
+            }
+            Ok(bytes)
+        })
+    }
 }
 
 pub fn crop_image(
     input: &Path,
     output: &Path,
     type_identifier: &str,
-    area: PixelRect,
+    edit: &CropEdit,
 ) -> io::Result<()> {
     autoreleasepool(|_| {
         let source = open_image(input)?;
         let layout = stored_layout(&source)?;
-        if !area.fits(layout.shown()) {
+        if !edit.fits(layout.shown()) {
             return Err(io::Error::other("the crop is outside the image"));
         }
-        let stored = area.as_stored(layout.shown(), layout.orientation);
         let index = unsafe { source.primary_image_index() };
         let image = unsafe { source.image_at_index(index, None) }
             .ok_or_else(|| io::Error::other("the image cannot be read"))?;
-        let bounds = CGRect::new(
-            CGPoint::new(stored.x.into(), stored.y.into()),
-            CGSize::new(stored.width.into(), stored.height.into()),
-        );
-        let cropped = CGImage::with_image_in_rect(Some(&image), bounds)
-            .ok_or_else(|| io::Error::other("the image cannot be cropped"))?;
+        let plain_area = edit.plain_area(layout.shown());
+        let cropped = match plain_area {
+            Some(area) => {
+                let stored = area.as_stored(layout.shown(), layout.orientation);
+                let bounds = CGRect::new(
+                    CGPoint::new(stored.x.into(), stored.y.into()),
+                    CGSize::new(stored.width.into(), stored.height.into()),
+                );
+                CGImage::with_image_in_rect(Some(&image), bounds)
+                    .ok_or_else(|| io::Error::other("the image cannot be cropped"))?
+            }
+            None => redrawn(&image, edit, layout.orientation)?,
+        };
         let properties = unsafe {
             let properties = source.properties_at_index(index, None);
             CFMutableDictionary::new_copy(None, 0, properties.as_deref())
@@ -169,6 +216,12 @@ pub fn crop_image(
             unsafe { kCGImageDestinationLossyCompressionQuality },
             CFNumber::new_f64(QUALITY).as_ref(),
         );
+        if plain_area.is_none() {
+            editable.set(
+                unsafe { kCGImagePropertyOrientation },
+                CFNumber::new_i32(1).as_ref(),
+            );
+        }
         let url = CFURL::from_file_path(output).ok_or(io::ErrorKind::InvalidFilename)?;
         let kind = CFString::from_str(type_identifier);
         let destination = unsafe { CGImageDestination::with_url(&url, &kind, 1, None) };
@@ -176,13 +229,157 @@ pub fn crop_image(
     })
 }
 
-struct StoredLayout {
+pub(crate) fn redrawn(
+    image: &CGImage,
+    edit: &CropEdit,
+    orientation: u32,
+) -> io::Result<CFRetained<CGImage>> {
+    let context = matching_context(image, edit.size, is_opaque(image))?;
+    let quality = if edit.degrees % 90.0 == 0.0 {
+        CGInterpolationQuality::None
+    } else {
+        CGInterpolationQuality::High
+    };
+    CGContext::set_interpolation_quality(Some(&context), quality);
+    draw_placed(&context, image, edit.placement(), edit.size, orientation);
+    CGBitmapContextCreateImage(Some(&context)).ok_or_else(|| io::ErrorKind::OutOfMemory.into())
+}
+
+pub(crate) fn matching_context(
+    image: &CGImage,
+    size: PixelSize,
+    opaque: bool,
+) -> io::Result<CFRetained<CGContext>> {
+    let colors = CGImage::color_space(Some(image))
+        .filter(|space| {
+            CGColorSpace::model(Some(space)) == CGColorSpaceModel::RGB && space.supports_output()
+        })
+        .or_else(|| CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })))
+        .ok_or(io::ErrorKind::OutOfMemory)?;
+    let alpha = if opaque {
+        CGImageAlphaInfo::NoneSkipLast
+    } else {
+        CGImageAlphaInfo::PremultipliedLast
+    };
+    let (bits, order) = if CGImage::bits_per_component(Some(image)) > 8 {
+        (16, CGImageByteOrderInfo::Order16Little)
+    } else {
+        (8, CGImageByteOrderInfo::OrderDefault)
+    };
+    unsafe {
+        CGBitmapContextCreate(
+            std::ptr::null_mut(),
+            size.width as usize,
+            size.height as usize,
+            bits,
+            0,
+            Some(&colors),
+            alpha.0 | order.0,
+        )
+    }
+    .ok_or_else(|| io::Error::other("the image cannot be redrawn"))
+}
+
+fn draw_placed(
+    context: &CGContext,
+    image: &CGImage,
+    placement: Placement,
     size: PixelSize,
     orientation: u32,
+) {
+    let (x, y) = placement.center;
+    let (sin, cos) = match placement.degrees.rem_euclid(360.0) {
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        270.0 => (-1.0, 0.0),
+        degrees => f64::from(degrees).to_radians().sin_cos(),
+    };
+    let scale = f64::from(placement.scale);
+    let context = Some(context);
+    CGContext::concat_ctm(
+        context,
+        CGAffineTransform {
+            a: cos * scale,
+            b: -sin * scale,
+            c: sin * scale,
+            d: cos * scale,
+            tx: x.into(),
+            ty: f64::from(size.height) - f64::from(y),
+        },
+    );
+    CGContext::concat_ctm(context, upright(orientation));
+    let (width, height) = pixel_sides(image);
+    let bounds = rect(-(width as f64) / 2.0, -(height as f64) / 2.0, width, height);
+    CGContext::draw_image(context, bounds, Some(image));
+}
+
+fn upright(orientation: u32) -> CGAffineTransform {
+    let (a, b, c, d) = match orientation {
+        2 => (-1.0, 0.0, 0.0, 1.0),
+        3 => (-1.0, 0.0, 0.0, -1.0),
+        4 => (1.0, 0.0, 0.0, -1.0),
+        5 => (0.0, -1.0, -1.0, 0.0),
+        6 => (0.0, -1.0, 1.0, 0.0),
+        7 => (0.0, 1.0, 1.0, 0.0),
+        8 => (0.0, 1.0, -1.0, 0.0),
+        _ => (1.0, 0.0, 0.0, 1.0),
+    };
+    CGAffineTransform {
+        a,
+        b,
+        c,
+        d,
+        tx: 0.0,
+        ty: 0.0,
+    }
+}
+
+fn screen_context(
+    bytes: &mut [u8],
+    width: usize,
+    height: usize,
+) -> io::Result<CFRetained<CGContext>> {
+    assert_eq!(bytes.len(), width * height * 4);
+    let colors = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
+    unsafe {
+        CGBitmapContextCreate(
+            bytes.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width * 4,
+            colors.as_deref(),
+            CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
+        )
+    }
+    .ok_or_else(|| io::Error::other("the image cannot be drawn"))
+}
+
+fn is_opaque(image: &CGImage) -> bool {
+    [
+        CGImageAlphaInfo::None,
+        CGImageAlphaInfo::NoneSkipFirst,
+        CGImageAlphaInfo::NoneSkipLast,
+    ]
+    .contains(&CGImage::alpha_info(Some(image)))
+}
+
+fn pixel_sides(image: &CGImage) -> (usize, usize) {
+    (CGImage::width(Some(image)), CGImage::height(Some(image)))
+}
+
+pub(crate) fn rect(x: f64, y: f64, width: usize, height: usize) -> CGRect {
+    CGRect::new(CGPoint::new(x, y), CGSize::new(width as f64, height as f64))
+}
+
+pub(crate) struct StoredLayout {
+    pub(crate) size: PixelSize,
+    pub(crate) orientation: u32,
 }
 
 impl StoredLayout {
-    fn shown(&self) -> PixelSize {
+    pub(crate) fn shown(&self) -> PixelSize {
         if swaps_sides(self.orientation) {
             PixelSize {
                 width: self.size.height,
@@ -194,7 +391,7 @@ impl StoredLayout {
     }
 }
 
-fn stored_layout(source: &CGImageSource) -> io::Result<StoredLayout> {
+pub(crate) fn stored_layout(source: &CGImageSource) -> io::Result<StoredLayout> {
     let properties = unsafe { source.properties_at_index(source.primary_image_index(), None) }
         .ok_or_else(|| io::Error::other("the image cannot be read"))?;
     let properties = unsafe { properties.cast_unchecked::<CFString, CFType>() };
@@ -218,7 +415,7 @@ fn stored_layout(source: &CGImageSource) -> io::Result<StoredLayout> {
     }
 }
 
-fn encode_pixels(
+pub(crate) fn encode_pixels(
     image: &CGImage,
     destination: Option<CFRetained<CGImageDestination>>,
     properties: &CFDictionary,
@@ -297,7 +494,7 @@ fn encode(
     }
 }
 
-fn open_image(path: &Path) -> io::Result<CFRetained<CGImageSource>> {
+pub(crate) fn open_image(path: &Path) -> io::Result<CFRetained<CGImageSource>> {
     open(path).ok_or_else(|| io::Error::other("the image cannot be read"))
 }
 
