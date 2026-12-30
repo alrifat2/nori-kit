@@ -6,7 +6,9 @@
 
 <p align="center">An all-in-one toolkit right at your cursor. macOS only for now</p>
 
-https://github.com/user-attachments/assets/3528c56c-4369-4557-89e9-8377862dc37a
+<p align="center">
+  <img src="assets/nori.gif" alt="Dragging a photo onto Nori to convert, compress, crop, remove its background and trash the leftovers" width="720">
+</p>
 
 Hold `⌥` while dragging files and a ring of tools opens at your cursor. Drop the files on a tool and it's done.
 
