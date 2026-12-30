@@ -14,13 +14,14 @@ use nori_core::{
     geometry::keep_inside,
 };
 use nori_platform_macos::{
-    backdrop::{RingBackdrop, reduce_motion},
+    backdrop::{RingBackdrop, reduce_motion, stay_visible},
     focus::FrontmostApp,
     input::{self, CursorPosition},
 };
 
 use crate::{
-    items::default_items,
+    crop_editor::{CropEditor, CropRequest, EditorClosed, EditorLayout},
+    items::{RingAction, default_items},
     motion::{self, CLOSING_TIME, OPENING_TIME, Pose},
     ring::{OPTIONS_MARGIN, RingEvent, RingView},
     session::{Session, SessionClosed},
@@ -34,14 +35,17 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(8);
 const CLOSE_DELAY: Duration = Duration::from_millis(400);
 const REFOCUS_DELAY: Duration = Duration::from_millis(150);
 
+type WaitingApp = Rc<RefCell<Option<Rc<FrontmostApp>>>>;
+
 struct OpenRing {
     window: AnyWindowHandle,
     view: Entity<RingView>,
     backdrop: Rc<Option<RingBackdrop>>,
     session: Entity<Session>,
     center: CursorPosition,
+    waiting_app: WaitingApp,
     _opening: Task<()>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 #[derive(Clone, Default)]
@@ -94,9 +98,26 @@ impl Overlay {
             });
             let session = cx.new(|cx| Session::new(view.clone(), cx));
             let previous_app = FrontmostApp::current().map(Rc::new);
-            let drops = cx.subscribe(&view, move |_, event: &RingEvent, cx| {
-                if let (RingEvent::Dropped { .. }, Some(app)) = (event, previous_app.clone()) {
-                    refocus(app, cx);
+            let waiting_app = WaitingApp::default();
+            let drops = cx.subscribe(&view, {
+                let waiting_app = waiting_app.clone();
+                move |_, event: &RingEvent, cx| {
+                    if let (RingEvent::Dropped { action, .. }, Some(app)) =
+                        (event, previous_app.clone())
+                    {
+                        if *action == RingAction::Crop {
+                            waiting_app.replace(Some(app));
+                        } else {
+                            refocus(app, cx);
+                        }
+                    }
+                }
+            });
+            let crops = cx.subscribe(&session, {
+                let waiting_app = waiting_app.clone();
+                move |_, request: &CropRequest, cx| {
+                    let (request, app) = (request.clone(), waiting_app.take());
+                    cx.defer(move |cx| open_crop_editor(request, center, app, cx));
                 }
             });
             let closing = cx.subscribe(&session, {
@@ -119,7 +140,8 @@ impl Overlay {
                 backdrop,
                 session,
                 center,
-                _events: [drops, closing],
+                waiting_app,
+                _events: [drops, closing, crops],
             });
             view
         })
@@ -131,6 +153,9 @@ impl Overlay {
         let Some(ring) = ring else {
             return;
         };
+        if let Some(app) = ring.waiting_app.take() {
+            refocus(app, cx);
+        }
         let window = ring.window;
         let closing = animate(
             ring.view.clone(),
@@ -226,6 +251,57 @@ fn animate(
             }
         }
     })
+}
+
+fn open_crop_editor(
+    request: CropRequest,
+    display: CursorPosition,
+    previous_app: Option<Rc<FrontmostApp>>,
+    cx: &mut App,
+) {
+    let screen = size(display.screen_width as f32, display.screen_height as f32);
+    let layout = EditorLayout::new(request.0.size, screen);
+    let origin = point(
+        (px(screen.width) - layout.window.width) / 2.0,
+        (px(screen.height) - layout.window.height) / 2.0,
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, layout.window))),
+        titlebar: None,
+        focus: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        display_id: Some(DisplayId::new(display.display_id.into())),
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let app_on_failure = previous_app.clone();
+    let opened = cx.open_window(options, move |window, cx| {
+        stay_visible(window);
+        let editor = cx.new(|cx| CropEditor::new(request, layout, !reduce_motion(), window, cx));
+        let handle = window.window_handle();
+        cx.subscribe(&editor, move |_, _: &EditorClosed, cx| {
+            let previous_app = previous_app.clone();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                if let Some(app) = previous_app {
+                    refocus(app, cx);
+                }
+            });
+        })
+        .detach();
+        editor
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        if let Err(error) = opened.await {
+            eprintln!("Crop failed: {error}");
+            if let Some(app) = app_on_failure {
+                cx.update(|cx| refocus(app, cx));
+            }
+        }
+    })
+    .detach();
 }
 
 fn refocus(app: Rc<FrontmostApp>, cx: &mut App) {

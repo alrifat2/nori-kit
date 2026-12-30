@@ -5,6 +5,7 @@ use nori_tools::images::convert::ImageFormat;
 pub enum RingAction {
     Convert,
     Compress,
+    Crop,
     ComingSoon,
     ConvertTo(ImageFormat),
 }
@@ -32,10 +33,10 @@ pub fn default_items() -> Vec<RingItem> {
     vec![
         RingItem {
             options: ImageFormat::ALL.map(format_item).to_vec(),
-            ..item!("Convert", "replace", Convert)
+            ..item!("Convert", "arrow-left-right", Convert)
         },
         item!("Compress", "shrink", Compress),
-        item!("Resize", "scaling", ComingSoon),
+        item!("Crop", "crop", Crop),
         item!("Rename", "text-cursor-input", ComingSoon),
         item!("Copy Text", "scan-text", ComingSoon),
         item!("Erase", "eraser", ComingSoon),

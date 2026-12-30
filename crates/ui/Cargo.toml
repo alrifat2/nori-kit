@@ -13,6 +13,10 @@ path = "src/main.rs"
 name = "ring_snapshot"
 harness = false
 
+[[test]]
+name = "crop_snapshot"
+harness = false
+
 [dependencies]
 nori-core.workspace = true
 nori-platform-macos.workspace = true

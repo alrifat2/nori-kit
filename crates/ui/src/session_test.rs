@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs,
     path::Path,
     rc::Rc,
@@ -223,4 +223,26 @@ fn dropping_on_a_format_converts_without_another_step(cx: &mut TestAppContext) {
     );
     harness.wait_while_busy(cx);
     assert_eq!(harness.status(cx), "Already PNG");
+}
+
+#[gpui::test]
+fn dropping_on_crop_asks_for_the_editor_and_closes(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let harness = Harness::new(cx);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let _requests = cx.update(|cx| {
+        let requests = requests.clone();
+        cx.subscribe(&harness.session, move |_, request: &CropRequest, _| {
+            requests.borrow_mut().push(request.0.path.clone())
+        })
+    });
+    harness.drop_on(RingAction::Crop, folder.0.join("a.png"), cx);
+    harness.wait_while_busy(cx);
+    assert_eq!(*requests.borrow(), [folder.0.join("a.png")]);
+    assert!(harness.closed.get());
+
+    let harness = Harness::new(cx);
+    harness.drop_on(RingAction::Crop, folder.0.join("notes.txt"), cx);
+    harness.wait_while_busy(cx);
+    assert_eq!(harness.status(cx), "Images only");
 }

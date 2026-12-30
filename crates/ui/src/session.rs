@@ -6,9 +6,10 @@ use nori_core::{
     job::{Job, JobEvent},
     tool::{Plan, Tool, ToolError},
 };
-use nori_tools::images::{compress::CompressImage, convert::ConvertImage};
+use nori_tools::images::{compress::CompressImage, convert::ConvertImage, crop::load_crop_source};
 
 use crate::{
+    crop_editor::CropRequest,
     items::{RingAction, RingItem},
     motion::CELEBRATION_TIME,
     ring::{RingEvent, RingView},
@@ -35,7 +36,7 @@ fn tool_for(action: RingAction) -> Option<Arc<dyn Tool>> {
     match action {
         RingAction::ConvertTo(format) => Some(Arc::new(ConvertImage { format })),
         RingAction::Compress => Some(Arc::new(CompressImage)),
-        RingAction::Convert | RingAction::ComingSoon => None,
+        RingAction::Convert | RingAction::Crop | RingAction::ComingSoon => None,
     }
 }
 
@@ -48,6 +49,7 @@ pub struct Session {
 }
 
 impl EventEmitter<SessionClosed> for Session {}
+impl EventEmitter<CropRequest> for Session {}
 
 impl Session {
     pub fn new(ring: Entity<RingView>, cx: &mut Context<Self>) -> Self {
@@ -81,6 +83,8 @@ impl Session {
         }
         if action == RingAction::ComingSoon {
             self.finish_with_message("Coming soon", cx);
+        } else if action == RingAction::Crop {
+            self.open_crop(paths, cx);
         } else if let Some(tool) = tool_for(action) {
             self.run_dropped(action, tool, paths, cx);
         } else {
@@ -109,6 +113,27 @@ impl Session {
         } else {
             cx.emit(SessionClosed);
         }
+    }
+
+    fn open_crop(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.stage = Stage::Planning;
+        self.show(Vec::new(), "Reading", cx);
+        self.ring.update(cx, |ring, cx| ring.start_working(cx));
+        let loading = cx
+            .background_executor()
+            .spawn(async move { load_crop_source(&paths) });
+        cx.spawn(async move |session, cx| {
+            let result = loading.await;
+            let _ = session.update(cx, |session, cx| match result {
+                Ok(source) => {
+                    session.stage = Stage::Closing;
+                    cx.emit(CropRequest(source));
+                    cx.emit(SessionClosed);
+                }
+                Err(error) => session.planning_failed(error, cx),
+            });
+        })
+        .detach();
     }
 
     fn run_dropped(

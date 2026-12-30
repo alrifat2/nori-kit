@@ -1,3 +1,4 @@
+pub mod crop;
 pub mod drag;
 pub mod geometry;
 pub mod job;

@@ -10,7 +10,7 @@ use nori_core::{
 };
 use nori_platform_macos::image::{compress_image, compressed_size, has_transparency, image_info};
 
-use super::convert::ImageFormat;
+use super::{convert::ImageFormat, with_suffix};
 
 const QUALITY: f64 = 0.75;
 
@@ -62,7 +62,7 @@ impl Tool for CompressImage {
                 .unwrap_or(target.extension());
             files.push(PlannedFile {
                 input: input.clone(),
-                output: names.beside(&compressed_name(input), extension),
+                output: names.beside(&with_suffix(input, "compressed"), extension),
                 estimated_bytes: Some(estimate),
             });
         }
@@ -117,12 +117,6 @@ fn compressed_format(input: &Path, format: ImageFormat) -> Result<ImageFormat, T
     } else {
         ImageFormat::Jpeg
     })
-}
-
-fn compressed_name(input: &Path) -> PathBuf {
-    let mut name = input.file_stem().unwrap_or_default().to_owned();
-    name.push(" compressed.tmp");
-    input.with_file_name(name)
 }
 
 #[cfg(test)]

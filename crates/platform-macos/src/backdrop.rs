@@ -23,11 +23,7 @@ pub struct RingBackdrop {
 impl RingBackdrop {
     pub fn attach(window: &impl HasWindowHandle, diameter: f32) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
-            return None;
-        };
-        let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-        let window = view.window()?;
+        let window = native_window(window)?;
         let content = window.contentView()?;
         let bounds = content.bounds();
         let material = if available!(macos = 26.0) {
@@ -74,6 +70,20 @@ impl RingBackdrop {
         }
         self.window.setAlphaValue(f64::from(opacity));
     }
+}
+
+pub fn stay_visible(window: &impl HasWindowHandle) {
+    if let Some(window) = native_window(window) {
+        window.setHidesOnDeactivate(false);
+    }
+}
+
+fn native_window(window: &impl HasWindowHandle) -> Option<Retained<NSWindow>> {
+    let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+    view.window()
 }
 
 pub fn reduce_motion() -> bool {
