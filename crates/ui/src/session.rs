@@ -7,7 +7,7 @@ use nori_core::{
     tool::{Plan, Tool, ToolError},
 };
 use nori_tools::{
-    files::trash::TrashFiles,
+    files::{airdrop::AirDropFiles, trash::TrashFiles},
     images::{
         background::RemoveBackground,
         compress::CompressImage,
@@ -49,19 +49,24 @@ fn tool_for(action: RingAction) -> Option<Arc<dyn Tool>> {
         RingAction::Background => Some(Arc::new(RemoveBackground)),
         RingAction::Privacy => Some(Arc::new(ProtectImage::default())),
         RingAction::Trash => Some(Arc::new(TrashFiles)),
-        RingAction::Convert | RingAction::Crop | RingAction::ComingSoon => None,
+        RingAction::Convert | RingAction::Crop | RingAction::AirDrop | RingAction::ComingSoon => {
+            None
+        }
     }
 }
 
-pub fn opens_editor(action: RingAction, paths: &[PathBuf]) -> bool {
+pub fn opens_window(action: RingAction, paths: &[PathBuf]) -> bool {
     match action {
-        RingAction::Crop => true,
+        RingAction::Crop | RingAction::AirDrop => true,
         RingAction::Privacy => paths.len() == 1,
         _ => false,
     }
 }
 
 pub struct SessionClosed;
+
+#[derive(Debug, Clone)]
+pub struct AirDropRequest(pub Plan);
 
 pub struct Session {
     ring: Entity<RingView>,
@@ -70,6 +75,7 @@ pub struct Session {
 }
 
 impl EventEmitter<SessionClosed> for Session {}
+impl EventEmitter<AirDropRequest> for Session {}
 impl EventEmitter<CropRequest> for Session {}
 impl EventEmitter<PrivacyRequest> for Session {}
 
@@ -105,11 +111,15 @@ impl Session {
         }
         if action == RingAction::ComingSoon {
             self.finish_with_message("Coming soon", cx);
-        } else if opens_editor(action, &paths) {
-            if action == RingAction::Crop {
-                self.open_editor(move || load_crop_source(&paths).map(CropRequest), cx);
-            } else {
-                self.open_editor(move || load_privacy_source(&paths).map(PrivacyRequest), cx);
+        } else if opens_window(action, &paths) {
+            match action {
+                RingAction::Crop => {
+                    self.open_window(move || load_crop_source(&paths).map(CropRequest), cx)
+                }
+                RingAction::AirDrop => {
+                    self.open_window(move || AirDropFiles.plan(&paths).map(AirDropRequest), cx)
+                }
+                _ => self.open_window(move || load_privacy_source(&paths).map(PrivacyRequest), cx),
             }
         } else if let Some(tool) = tool_for(action) {
             self.run_dropped(action, tool, paths, cx);
@@ -141,7 +151,7 @@ impl Session {
         }
     }
 
-    fn open_editor<Request: Send + 'static>(
+    fn open_window<Request: Send + 'static>(
         &mut self,
         load: impl FnOnce() -> Result<Request, ToolError> + Send + 'static,
         cx: &mut Context<Self>,

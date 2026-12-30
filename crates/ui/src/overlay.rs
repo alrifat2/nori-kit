@@ -1,9 +1,11 @@
 use std::{
     cell::RefCell,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
+use futures::{StreamExt, channel::mpsc};
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, Context, DisplayId, Entity, EventEmitter, Render,
     Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
@@ -13,12 +15,15 @@ use nori_core::{
     crop::PixelSize,
     drag::{DragAction, DragTracker},
     geometry::keep_inside,
+    job::{Job, JobEvent},
+    tool::{Plan, ToolError},
 };
 use nori_platform_macos::{
     backdrop::{RingBackdrop, reduce_motion, stay_visible},
-    focus::FrontmostApp,
+    focus::{FrontmostApp, is_active},
     input::{self, CursorPosition},
 };
+use nori_tools::files::airdrop::AirDropFiles;
 
 use crate::{
     crop_editor::{CONTROLS, CropEditor, CropRequest},
@@ -27,7 +32,7 @@ use crate::{
     motion::{self, CLOSING_TIME, OPENING_TIME, Pose},
     privacy_editor::{PrivacyEditor, PrivacyRequest},
     ring::{OPTIONS_MARGIN, RingEvent, RingView},
-    session::{Session, SessionClosed, opens_editor},
+    session::{AirDropRequest, Session, SessionClosed, opens_window},
 };
 
 pub const INNER_RADIUS: f32 = 45.0;
@@ -48,7 +53,7 @@ struct OpenRing {
     center: CursorPosition,
     waiting_app: WaitingApp,
     _opening: Task<()>,
-    _events: [Subscription; 4],
+    _events: [Subscription; 5],
 }
 
 #[derive(Clone, Default)]
@@ -108,7 +113,7 @@ impl Overlay {
                     if let (RingEvent::Dropped { action, paths }, Some(app)) =
                         (event, previous_app.clone())
                     {
-                        if opens_editor(*action, paths) {
+                        if opens_window(*action, paths) {
                             waiting_app.replace(Some(app));
                         } else {
                             refocus(app, cx);
@@ -138,6 +143,13 @@ impl Overlay {
                     cx.defer(move |cx| open_editor(layout, build, center, app, cx));
                 }
             });
+            let sharing = cx.subscribe(&session, {
+                let waiting_app = waiting_app.clone();
+                move |_, request: &AirDropRequest, cx| {
+                    let (plan, app) = (request.0.clone(), waiting_app.take());
+                    cx.defer(move |cx| open_airdrop(plan, app, cx));
+                }
+            });
             let closing = cx.subscribe(&session, {
                 let overlay = overlay.clone();
                 move |_, _: &SessionClosed, cx| {
@@ -159,7 +171,7 @@ impl Overlay {
                 session,
                 center,
                 waiting_app,
-                _events: [drops, closing, crops, markings],
+                _events: [drops, closing, crops, markings, sharing],
             });
             view
         })
@@ -322,6 +334,29 @@ fn open_editor<Editor: Render + EventEmitter<EditorClosed>>(
             if let Some(app) = app_on_failure {
                 cx.update(|cx| refocus(app, cx));
             }
+        }
+    })
+    .detach();
+}
+
+fn open_airdrop(plan: Plan, previous_app: Option<Rc<FrontmostApp>>, cx: &mut App) {
+    let (sender, mut events) = mpsc::unbounded();
+    let job = Job::start(Arc::new(AirDropFiles), plan, move |event| {
+        let _ = sender.unbounded_send(event);
+    });
+    if let Err(error) = job {
+        eprintln!("AirDrop did not open: {error}");
+    }
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Some(event) = events.next().await {
+            if let JobEvent::Finished(Err(error)) = event
+                && !matches!(error, ToolError::Cancelled)
+            {
+                eprintln!("Tool failed: {error}");
+            }
+        }
+        if let Some(app) = previous_app.filter(|_| is_active()) {
+            cx.update(|cx| refocus(app, cx));
         }
     })
     .detach();

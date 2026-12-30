@@ -60,7 +60,8 @@
 ## Any file or folder
 
 - [x] Move to Trash
-- [ ] Share: AirDrop, Messages, Mail
+- [x] AirDrop
+- [ ] Share: Messages, Mail
 - [ ] Copy the file path *(idea)*
 - [ ] Rename many files at once *(idea)*
 - [ ] Move or copy to a favorite folder *(idea)*

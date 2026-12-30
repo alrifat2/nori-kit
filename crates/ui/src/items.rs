@@ -8,6 +8,7 @@ pub enum RingAction {
     Crop,
     Background,
     Privacy,
+    AirDrop,
     Trash,
     ComingSoon,
     ConvertTo(ImageFormat),
@@ -25,7 +26,7 @@ macro_rules! item {
     ($label:literal, $icon:literal, $action:ident) => {
         RingItem {
             label: $label.into(),
-            icon: Some(include_bytes!(concat!("../assets/lucide/", $icon, ".svg"))),
+            icon: Some(include_bytes!(concat!("../assets/", $icon, ".svg"))),
             action: RingAction::$action,
             options: Vec::new(),
         }
@@ -39,15 +40,15 @@ pub fn default_items() -> Vec<RingItem> {
                 .into_iter()
                 .map(format_item)
                 .collect(),
-            ..item!("Convert", "arrow-left-right", Convert)
+            ..item!("Convert", "lucide/arrow-left-right", Convert)
         },
-        item!("Compress", "shrink", Compress),
-        item!("Crop", "crop", Crop),
-        item!("Background", "image-sparkles", Background),
-        item!("Privacy", "hat-glasses", Privacy),
-        item!("Erase", "eraser", ComingSoon),
-        item!("Share", "share", ComingSoon),
-        item!("Trash", "trash-2", Trash),
+        item!("Compress", "lucide/shrink", Compress),
+        item!("Crop", "lucide/crop", Crop),
+        item!("Background", "lucide/image-sparkles", Background),
+        item!("Privacy", "lucide/hat-glasses", Privacy),
+        item!("AirDrop", "airdrop", AirDrop),
+        item!("More", "lucide/circle-ellipsis", ComingSoon),
+        item!("Trash", "lucide/trash-2", Trash),
     ]
 }
 

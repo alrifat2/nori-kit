@@ -9,7 +9,7 @@ use std::{
 
 use gpui::{AppContext, TestAppContext};
 
-use nori_platform_macos::{image::convert_image, trash::trash_folder};
+use nori_platform_macos::{airdrop::can_send, image::convert_image, trash::trash_folder};
 
 use nori_tools::images::convert::ImageFormat;
 
@@ -247,6 +247,41 @@ fn dropping_on_crop_asks_for_the_editor_and_closes(cx: &mut TestAppContext) {
     harness.drop_on(RingAction::Crop, folder.0.join("notes.txt"), cx);
     harness.wait_while_busy(cx);
     assert_eq!(harness.status(cx), "Images only");
+}
+
+#[gpui::test]
+fn dropping_on_airdrop_asks_for_its_window_and_closes(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let file = folder.0.join("notes.txt");
+    let harness = Harness::new(cx);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let _requests = cx.update(|cx| {
+        let requests = requests.clone();
+        cx.subscribe(&harness.session, move |_, request: &AirDropRequest, _| {
+            requests.borrow_mut().push(request.0.files[0].input.clone())
+        })
+    });
+    harness.drop_on(RingAction::AirDrop, folder.0.join("missing.txt"), cx);
+    harness.wait_while_busy(cx);
+    assert_eq!(harness.status(cx), "Failed");
+    assert!(requests.borrow().is_empty());
+
+    let harness = Harness::new(cx);
+    let _requests = cx.update(|cx| {
+        let requests = requests.clone();
+        cx.subscribe(&harness.session, move |_, request: &AirDropRequest, _| {
+            requests.borrow_mut().push(request.0.files[0].input.clone())
+        })
+    });
+    harness.drop_on(RingAction::AirDrop, file.clone(), cx);
+    harness.wait_while_busy(cx);
+    if can_send(std::slice::from_ref(&file)) {
+        assert_eq!(*requests.borrow(), [file]);
+        assert!(harness.closed.get());
+    } else {
+        assert_eq!(harness.status(cx), "AirDrop is off");
+        assert!(requests.borrow().is_empty());
+    }
 }
 
 #[gpui::test]
