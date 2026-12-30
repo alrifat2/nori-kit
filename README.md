@@ -20,7 +20,7 @@ Everything runs on your Mac. No uploads, accounts or tracking, and your original
 - **Apps:** uninstall an app along with its leftover files
 - **Utility:** clipboard history, screenshots and keyboard cleaning, opened with `⌥⌘` *(coming soon)*
 
-... *and many more features incoming*...
+... *and many more planned in [FEATURES.md](./FEATURES.md)*
 
 I'll be releasing a macOS build for easy downloading once a stable version is ready.
 
