@@ -6,6 +6,8 @@
 
 <p align="center">An all-in-one toolkit right at your cursor. macOS only for now</p>
 
+https://github.com/user-attachments/assets/3528c56c-4369-4557-89e9-8377862dc37a
+
 Hold `⌥` while dragging files and a ring of tools opens at your cursor. Drop the files on a tool and it's done.
 
 Everything runs on your Mac. No uploads, accounts or tracking, and your originals are never overwritten.
