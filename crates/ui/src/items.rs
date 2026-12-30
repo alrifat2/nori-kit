@@ -7,6 +7,7 @@ pub enum RingAction {
     Compress,
     Crop,
     Background,
+    Privacy,
     Trash,
     ComingSoon,
     ConvertTo(ImageFormat),
@@ -34,13 +35,16 @@ macro_rules! item {
 pub fn default_items() -> Vec<RingItem> {
     vec![
         RingItem {
-            options: ImageFormat::ALL.map(format_item).to_vec(),
+            options: ImageFormat::available()
+                .into_iter()
+                .map(format_item)
+                .collect(),
             ..item!("Convert", "arrow-left-right", Convert)
         },
         item!("Compress", "shrink", Compress),
         item!("Crop", "crop", Crop),
         item!("Background", "image-sparkles", Background),
-        item!("Copy Text", "scan-text", ComingSoon),
+        item!("Privacy", "hat-glasses", Privacy),
         item!("Erase", "eraser", ComingSoon),
         item!("Share", "share", ComingSoon),
         item!("Trash", "trash-2", Trash),

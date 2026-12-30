@@ -6,10 +6,10 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    Animation, AnimationExt, Context, CursorStyle, Div, EventEmitter, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
-    Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, Size, Stateful,
-    Window, canvas, div, ease_in_out, img, point, prelude::*, px, rgba, size, svg,
+    Context, CursorStyle, Div, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, Render,
+    RenderImage, ScrollDelta, ScrollEvent, SharedString, Stateful, Window, canvas, div, img, point,
+    prelude::*, px, rgba, svg,
 };
 use nori_core::{
     crop::{CropFrame, CropGrip, CropShape, PixelSize},
@@ -20,19 +20,18 @@ use nori_core::{
 use nori_platform_macos::image::Preview;
 use nori_tools::images::crop::{CropImage, CropSource};
 
-use crate::motion::{GLIDE_TIME, Glide};
+use crate::{
+    editor::{
+        EditorClosed, EditorLayout, PADDING, SAVED_TIME, TOOLBAR, area, button, faded_in, panel,
+        toolbar,
+    },
+    motion::{GLIDE_TIME, Glide},
+};
 
-const PADDING: f32 = 20.0;
-const TOOLBAR: f32 = 48.0;
-const CONTROLS: f32 = 52.0;
-const SMALLEST_WIDTH: f32 = 540.0;
-const SMALLEST_HEIGHT: f32 = 260.0;
-const SCREEN_SHARE: f32 = 0.7;
-const LONGEST_SMALL_IMAGE: f32 = 320.0;
+pub const CONTROLS: f32 = 52.0;
 const GRIP_REACH: f32 = 12.0;
 const CORNER_LENGTH: f32 = 18.0;
 const CORNER_WIDTH: f32 = 3.0;
-const BUTTON_SIZE: f32 = 32.0;
 const SHAPE_WIDTH: f32 = 44.0;
 const SHAPE_HEIGHT: f32 = 26.0;
 const DIAL_WIDTH: f32 = 200.0;
@@ -46,44 +45,12 @@ const ZOOM_WIDTH: f32 = 96.0;
 const KNOB_SIZE: f32 = 14.0;
 const MOVING_PIXELS: f32 = 1_500_000.0;
 const WHEEL_ZOOM: f32 = 0.08;
-const FADE_TIME: Duration = Duration::from_millis(180);
-const SAVED_TIME: Duration = Duration::from_millis(600);
 const HINT: &str = "Drag to crop";
 
 #[derive(Clone)]
 pub struct CropRequest(pub CropSource);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct EditorLayout {
-    pub window: Size<Pixels>,
-    room: (f32, f32),
-}
-
 impl EditorLayout {
-    pub fn new(image: PixelSize, screen: Size<f32>) -> Self {
-        let (width, height) = (image.width as f32, image.height as f32);
-        let below = CONTROLS + TOOLBAR + PADDING / 2.0;
-        let most = (
-            screen.width * SCREEN_SHARE - PADDING * 2.0,
-            screen.height * SCREEN_SHARE - PADDING - below,
-        );
-        let scale = (most.0 / width)
-            .min(most.1 / height)
-            .min((LONGEST_SMALL_IMAGE / width.max(height)).max(1.0));
-        let room = (
-            (width * scale).max(SMALLEST_WIDTH - PADDING * 2.0).round(),
-            (height * scale).max(SMALLEST_HEIGHT.min(most.1)).round(),
-        );
-        Self {
-            window: size(px(room.0 + PADDING * 2.0), px(room.1 + PADDING + below)),
-            room,
-        }
-    }
-
-    pub fn position(self, x: f32, y: f32) -> Point<Pixels> {
-        point(px(PADDING + x), px(PADDING + y))
-    }
-
     pub fn dial_center(self) -> Point<Pixels> {
         point(
             self.window.width / 2.0,
@@ -93,14 +60,6 @@ impl EditorLayout {
 
     fn dial_left(self) -> f32 {
         (self.window.width.as_f32() - DIAL_WIDTH) / 2.0
-    }
-
-    fn in_room(self, position: Point<Pixels>) -> (f32, f32) {
-        (position.x.as_f32() - PADDING, position.y.as_f32() - PADDING)
-    }
-
-    fn holds(self, (x, y): (f32, f32)) -> bool {
-        (0.0..=self.room.0).contains(&x) && (0.0..=self.room.1).contains(&y)
     }
 
     fn zoom_left(self) -> f32 {
@@ -134,8 +93,6 @@ enum Stage {
     Saving(Job),
     Closing,
 }
-
-pub struct EditorClosed;
 
 pub struct CropEditor {
     path: PathBuf,
@@ -808,73 +765,19 @@ impl CropEditor {
 
     fn render_toolbar(&self, now: Instant, cx: &mut Context<Self>) -> Div {
         let can_save = self.is_editing() && self.board.is_changed();
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .h(px(TOOLBAR))
-            .px(px(PADDING - 6.0))
-            .flex()
-            .items_center()
-            .text_color(rgba(0xffffffe6))
-            .text_size(px(12.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        button("cancel", include_bytes!("../assets/lucide/x.svg"), true)
-                            .on_click(cx.listener(|editor, _, _, cx| editor.cancel(cx))),
-                    )
-                    .child(self.status()),
+        toolbar(
+            button("cancel", include_bytes!("../assets/lucide/x.svg"), true)
+                .on_click(cx.listener(|editor, _, _, cx| editor.cancel(cx))),
+            self.status(),
+            Some(self.render_shapes(now, cx)),
+            button(
+                "save",
+                include_bytes!("../assets/lucide/check.svg"),
+                can_save,
             )
-            .child(self.render_shapes(now, cx))
-            .child(
-                div().flex_1().flex().justify_end().child(
-                    button(
-                        "save",
-                        include_bytes!("../assets/lucide/check.svg"),
-                        can_save,
-                    )
-                    .on_click(cx.listener(|editor, _, _, cx| editor.save(cx))),
-                ),
-            )
+            .on_click(cx.listener(|editor, _, _, cx| editor.save(cx))),
+        )
     }
-}
-
-fn area(x: f32, y: f32, width: f32, height: f32) -> Div {
-    div()
-        .absolute()
-        .left(px(x))
-        .top(px(y))
-        .w(px(width))
-        .h(px(height))
-}
-
-fn button(id: &'static str, icon: &'static [u8], enabled: bool) -> Stateful<Div> {
-    let color = if enabled {
-        rgba(0xffffffff)
-    } else {
-        rgba(0xffffff4d)
-    };
-    div()
-        .id(id)
-        .size(px(BUTTON_SIZE))
-        .rounded(px(BUTTON_SIZE / 2.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(rgba(0xffffff1a))
-        .when(enabled, |button| {
-            button
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(rgba(0xffffff40)))
-        })
-        .child(svg().data(icon).size(px(18.0)).text_color(color))
 }
 
 fn degrees_label(degrees: f32) -> String {
@@ -928,20 +831,13 @@ impl Render for CropEditor {
         }
         let pose = self.shown_pose(now);
         self.draw_picture(pose, window, cx);
-        let panel = div()
-            .id("crop-editor")
+        let panel = panel("crop-editor")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_pressed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .on_pinch(cx.listener(Self::pinched))
             .on_scroll(cx.listener(Self::scrolled))
             .cursor(cursor_for(hold, self.drag.is_some()))
-            .relative()
-            .size_full()
-            .rounded(px(16.0))
-            .bg(rgba(0x1c1c1ef7))
-            .border_1()
-            .border_color(rgba(0xffffff33))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -965,17 +861,7 @@ impl Render for CropEditor {
             .child(self.render_frame(pose.frame))
             .child(self.render_controls(now, cx))
             .child(self.render_toolbar(now, cx));
-        if self.animates {
-            panel
-                .with_animation(
-                    "fade-in",
-                    Animation::new(FADE_TIME).with_easing(ease_in_out),
-                    |panel, shown| panel.opacity(shown),
-                )
-                .into_any_element()
-        } else {
-            panel.into_any_element()
-        }
+        faded_in(panel, self.animates)
     }
 }
 

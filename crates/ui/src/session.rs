@@ -9,8 +9,11 @@ use nori_core::{
 use nori_tools::{
     files::trash::TrashFiles,
     images::{
-        background::RemoveBackground, compress::CompressImage, convert::ConvertImage,
+        background::RemoveBackground,
+        compress::CompressImage,
+        convert::ConvertImage,
         crop::load_crop_source,
+        privacy::{ProtectImage, load_privacy_source},
     },
 };
 
@@ -18,6 +21,7 @@ use crate::{
     crop_editor::CropRequest,
     items::{RingAction, RingItem},
     motion::CELEBRATION_TIME,
+    privacy_editor::PrivacyRequest,
     ring::{RingEvent, RingView},
 };
 
@@ -43,8 +47,17 @@ fn tool_for(action: RingAction) -> Option<Arc<dyn Tool>> {
         RingAction::ConvertTo(format) => Some(Arc::new(ConvertImage { format })),
         RingAction::Compress => Some(Arc::new(CompressImage)),
         RingAction::Background => Some(Arc::new(RemoveBackground)),
+        RingAction::Privacy => Some(Arc::new(ProtectImage::default())),
         RingAction::Trash => Some(Arc::new(TrashFiles)),
         RingAction::Convert | RingAction::Crop | RingAction::ComingSoon => None,
+    }
+}
+
+pub fn opens_editor(action: RingAction, paths: &[PathBuf]) -> bool {
+    match action {
+        RingAction::Crop => true,
+        RingAction::Privacy => paths.len() == 1,
+        _ => false,
     }
 }
 
@@ -58,6 +71,7 @@ pub struct Session {
 
 impl EventEmitter<SessionClosed> for Session {}
 impl EventEmitter<CropRequest> for Session {}
+impl EventEmitter<PrivacyRequest> for Session {}
 
 impl Session {
     pub fn new(ring: Entity<RingView>, cx: &mut Context<Self>) -> Self {
@@ -91,8 +105,12 @@ impl Session {
         }
         if action == RingAction::ComingSoon {
             self.finish_with_message("Coming soon", cx);
-        } else if action == RingAction::Crop {
-            self.open_crop(paths, cx);
+        } else if opens_editor(action, &paths) {
+            if action == RingAction::Crop {
+                self.open_editor(move || load_crop_source(&paths).map(CropRequest), cx);
+            } else {
+                self.open_editor(move || load_privacy_source(&paths).map(PrivacyRequest), cx);
+            }
         } else if let Some(tool) = tool_for(action) {
             self.run_dropped(action, tool, paths, cx);
         } else {
@@ -123,20 +141,24 @@ impl Session {
         }
     }
 
-    fn open_crop(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn open_editor<Request: Send + 'static>(
+        &mut self,
+        load: impl FnOnce() -> Result<Request, ToolError> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        Self: EventEmitter<Request>,
+    {
         self.stage = Stage::Planning;
         self.show(Vec::new(), "Reading", cx);
         self.ring.update(cx, |ring, cx| ring.start_working(cx));
-        let loading = cx
-            .background_executor()
-            .spawn(async move { load_crop_source(&paths) });
+        let loading = cx.background_executor().spawn(async move { load() });
         cx.spawn(async move |session, cx| {
             let result = loading.await;
             let _ = session.update(cx, |session, cx| match result {
-                Ok(source) => {
+                Ok(request) => {
                     session.stage = Stage::Closing;
-                    cx.emit(CropRequest(source));
-                    cx.emit(SessionClosed);
+                    cx.emit(request);
+                    cx.emit::<SessionClosed>(SessionClosed);
                 }
                 Err(error) => session.planning_failed(error, cx),
             });
@@ -229,6 +251,7 @@ impl Session {
         let (working, done) = match action {
             RingAction::Compress => ("Compressing", plan.summary.clone()),
             RingAction::Background => ("Removing", "Background removed".into()),
+            RingAction::Privacy => ("Checking", "Metadata removed".into()),
             RingAction::Trash => ("Moving", format!("{} trashed", plan.summary)),
             _ => ("Converting", format!("{planned} converted")),
         };
@@ -258,7 +281,9 @@ impl Session {
                         let finished = outcome.outputs.len();
                         session.finish_with_message(format!("{finished} of {planned} done"), cx);
                     }
-                    JobEvent::Finished(Ok(_)) => session.succeeded(done.clone(), cx),
+                    JobEvent::Finished(Ok(outcome)) => {
+                        session.succeeded(outcome.note.unwrap_or_else(|| done.clone()), cx)
+                    }
                     JobEvent::Finished(Err(error)) => session.finish_with_error(&error, cx),
                 });
             }

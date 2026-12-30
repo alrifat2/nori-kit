@@ -6,7 +6,10 @@ use gpui::{
 };
 use nori_core::crop::CropShape;
 use nori_tools::images::crop::load_crop_source;
-use nori_ui::crop_editor::{CropEditor, CropRequest, EditorLayout};
+use nori_ui::{
+    crop_editor::{CONTROLS, CropEditor, CropRequest},
+    editor::EditorLayout,
+};
 
 fn main() {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
@@ -15,7 +18,7 @@ fn main() {
     std::fs::write(&path, landscape(900, 600)).unwrap();
     nori_platform_macos::image::convert_image(&path, &png, "public.png").unwrap();
     let source = load_crop_source(&[png]).unwrap();
-    let layout = EditorLayout::new(source.size, size(1100.0, 800.0));
+    let layout = EditorLayout::new(source.size, size(1100.0, 800.0), CONTROLS);
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         Arc::new(()),

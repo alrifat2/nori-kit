@@ -5,11 +5,12 @@ use std::{
 };
 
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Subscription, Task,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, prelude::*, px,
-    size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, DisplayId, Entity, EventEmitter, Render,
+    Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, point, prelude::*, px, size,
 };
 use nori_core::{
+    crop::PixelSize,
     drag::{DragAction, DragTracker},
     geometry::keep_inside,
 };
@@ -20,11 +21,13 @@ use nori_platform_macos::{
 };
 
 use crate::{
-    crop_editor::{CropEditor, CropRequest, EditorClosed, EditorLayout},
-    items::{RingAction, default_items},
+    crop_editor::{CONTROLS, CropEditor, CropRequest},
+    editor::{EditorClosed, EditorLayout},
+    items::default_items,
     motion::{self, CLOSING_TIME, OPENING_TIME, Pose},
+    privacy_editor::{PrivacyEditor, PrivacyRequest},
     ring::{OPTIONS_MARGIN, RingEvent, RingView},
-    session::{Session, SessionClosed},
+    session::{Session, SessionClosed, opens_editor},
 };
 
 pub const INNER_RADIUS: f32 = 45.0;
@@ -45,7 +48,7 @@ struct OpenRing {
     center: CursorPosition,
     waiting_app: WaitingApp,
     _opening: Task<()>,
-    _events: [Subscription; 3],
+    _events: [Subscription; 4],
 }
 
 #[derive(Clone, Default)]
@@ -102,10 +105,10 @@ impl Overlay {
             let drops = cx.subscribe(&view, {
                 let waiting_app = waiting_app.clone();
                 move |_, event: &RingEvent, cx| {
-                    if let (RingEvent::Dropped { action, .. }, Some(app)) =
+                    if let (RingEvent::Dropped { action, paths }, Some(app)) =
                         (event, previous_app.clone())
                     {
-                        if *action == RingAction::Crop {
+                        if opens_editor(*action, paths) {
                             waiting_app.replace(Some(app));
                         } else {
                             refocus(app, cx);
@@ -117,7 +120,22 @@ impl Overlay {
                 let waiting_app = waiting_app.clone();
                 move |_, request: &CropRequest, cx| {
                     let (request, app) = (request.clone(), waiting_app.take());
-                    cx.defer(move |cx| open_crop_editor(request, center, app, cx));
+                    let layout = editor_layout(request.0.size, center, CONTROLS);
+                    let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                        CropEditor::new(request, layout, animates, window, cx)
+                    };
+                    cx.defer(move |cx| open_editor(layout, build, center, app, cx));
+                }
+            });
+            let markings = cx.subscribe(&session, {
+                let waiting_app = waiting_app.clone();
+                move |_, request: &PrivacyRequest, cx| {
+                    let (request, app) = (request.clone(), waiting_app.take());
+                    let layout = editor_layout(request.0.image.size(), center, 0.0);
+                    let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                        PrivacyEditor::new(request, layout, animates, window, cx)
+                    };
+                    cx.defer(move |cx| open_editor(layout, build, center, app, cx));
                 }
             });
             let closing = cx.subscribe(&session, {
@@ -141,7 +159,7 @@ impl Overlay {
                 session,
                 center,
                 waiting_app,
-                _events: [drops, closing, crops],
+                _events: [drops, closing, crops, markings],
             });
             view
         })
@@ -253,14 +271,19 @@ fn animate(
     })
 }
 
-fn open_crop_editor(
-    request: CropRequest,
+fn editor_layout(image: PixelSize, display: CursorPosition, controls: f32) -> EditorLayout {
+    let screen = size(display.screen_width as f32, display.screen_height as f32);
+    EditorLayout::new(image, screen, controls)
+}
+
+fn open_editor<Editor: Render + EventEmitter<EditorClosed>>(
+    layout: EditorLayout,
+    build: impl FnOnce(bool, &mut Window, &mut Context<Editor>) -> Editor + 'static,
     display: CursorPosition,
     previous_app: Option<Rc<FrontmostApp>>,
     cx: &mut App,
 ) {
     let screen = size(display.screen_width as f32, display.screen_height as f32);
-    let layout = EditorLayout::new(request.0.size, screen);
     let origin = point(
         (px(screen.width) - layout.window.width) / 2.0,
         (px(screen.height) - layout.window.height) / 2.0,
@@ -279,7 +302,7 @@ fn open_crop_editor(
     let app_on_failure = previous_app.clone();
     let opened = cx.open_window(options, move |window, cx| {
         stay_visible(window);
-        let editor = cx.new(|cx| CropEditor::new(request, layout, !reduce_motion(), window, cx));
+        let editor = cx.new(|cx| build(!reduce_motion(), window, cx));
         let handle = window.window_handle();
         cx.subscribe(&editor, move |_, _: &EditorClosed, cx| {
             let previous_app = previous_app.clone();
@@ -295,7 +318,7 @@ fn open_crop_editor(
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
         if let Err(error) = opened.await {
-            eprintln!("Crop failed: {error}");
+            eprintln!("The editor did not open: {error}");
             if let Some(app) = app_on_failure {
                 cx.update(|cx| refocus(app, cx));
             }

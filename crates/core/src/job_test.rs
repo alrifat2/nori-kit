@@ -57,6 +57,7 @@ impl Tool for Copy {
         }
         Ok(Outcome {
             outputs: outputs.publish()?,
+            note: None,
         })
     }
 }

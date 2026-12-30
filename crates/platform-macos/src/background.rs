@@ -1,19 +1,12 @@
 use std::{io, path::Path};
 
-use nori_core::{
-    crop::{PixelRect, PixelSize},
-    crop_board::CropEdit,
-};
 use objc2::{
     AnyThread,
     rc::{Retained, autoreleasepool},
     runtime::AnyClass,
 };
 use objc2_core_foundation::{CFMutableDictionary, CFNumber, CFRetained, CFString, CFType, CFURL};
-use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
-    CGImageAlphaInfo,
-};
+use objc2_core_graphics::{CGBitmapContextCreateImage, CGContext, CGImage};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
     CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
@@ -25,7 +18,7 @@ use objc2_image_io::{CGImageDestination, kCGImagePropertyOrientation};
 use objc2_vision::{VNGenerateForegroundInstanceMaskRequest, VNImageRequestHandler, VNRequest};
 
 use crate::image::{
-    PNG_TYPE, encode_pixels, matching_context, open_image, rect, redrawn, stored_layout,
+    PNG_TYPE, encode_pixels, gray_image, matching_context, open_image, rect, upright_image,
 };
 
 pub fn can_remove_background() -> bool {
@@ -41,16 +34,8 @@ impl Cutout {
     pub fn find(path: &Path) -> io::Result<Option<Self>> {
         autoreleasepool(|_| {
             let source = open_image(path)?;
-            let layout = stored_layout(&source)?;
+            let (image, size) = upright_image(&source)?;
             let index = unsafe { source.primary_image_index() };
-            let stored = unsafe { source.image_at_index(index, None) }
-                .ok_or_else(|| io::Error::other("the image cannot be read"))?;
-            let size = layout.shown();
-            let image = if layout.orientation == 1 {
-                stored
-            } else {
-                redrawn(&stored, &everything(size), layout.orientation)?
-            };
             let Some(mask) = subject_mask(&image)? else {
                 return Ok(None);
             };
@@ -82,16 +67,6 @@ impl Cutout {
             encode_pixels(&self.image, destination, &self.properties)
         })
     }
-}
-
-fn everything(size: PixelSize) -> CropEdit {
-    let area = PixelRect {
-        x: 0,
-        y: 0,
-        width: size.width,
-        height: size.height,
-    };
-    CropEdit::plain(area, size)
 }
 
 fn subject_mask(image: &CGImage) -> io::Result<Option<CFRetained<CGImage>>> {
@@ -150,20 +125,7 @@ fn mask_image(buffer: &CVPixelBuffer) -> io::Result<CFRetained<CGImage>> {
     if shades.is_empty() {
         return Err(unreadable());
     }
-    let gray = CGColorSpace::new_device_gray();
-    let context = unsafe {
-        CGBitmapContextCreate(
-            shades.as_mut_ptr().cast(),
-            width,
-            height,
-            8,
-            width,
-            gray.as_deref(),
-            CGImageAlphaInfo::None.0,
-        )
-    }
-    .ok_or(io::ErrorKind::OutOfMemory)?;
-    CGBitmapContextCreateImage(Some(&context)).ok_or_else(|| io::ErrorKind::OutOfMemory.into())
+    gray_image(&mut shades, width, height)
 }
 
 #[cfg(test)]

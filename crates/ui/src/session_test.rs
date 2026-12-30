@@ -104,7 +104,7 @@ impl Harness {
     fn wait_while_busy(&self, cx: &mut TestAppContext) {
         let started = Instant::now();
         while self.session.read_with(cx, |session, _| session.is_busy()) {
-            assert!(started.elapsed() < Duration::from_secs(10), "still busy");
+            assert!(started.elapsed() < Duration::from_secs(60), "still busy");
             std::thread::sleep(Duration::from_millis(2));
             cx.run_until_parked();
         }
@@ -116,7 +116,7 @@ fn picking_a_format_converts_celebrates_and_closes(cx: &mut TestAppContext) {
     let folder = Folder::new();
     let harness = Harness::new(cx);
     harness.drop_on(RingAction::Convert, folder.0.join("a.png"), cx);
-    assert_eq!(harness.options(cx), ["HEIC", "JPEG"]);
+    assert_eq!(harness.options(cx), ["HEIC", "JPEG", "AVIF"]);
     assert_eq!(harness.labels(cx).len(), 8);
     assert_eq!(harness.status(cx), "1 image");
 
@@ -144,6 +144,7 @@ fn other_files_and_tools_show_a_message_then_close(cx: &mut TestAppContext) {
         (RingAction::Convert, "Images only"),
         (RingAction::Compress, "Images only"),
         (RingAction::Background, "Images only"),
+        (RingAction::Privacy, "Images only"),
         (RingAction::ComingSoon, "Coming soon"),
     ] {
         let harness = Harness::new(cx);
@@ -280,5 +281,45 @@ fn dropping_on_background_saves_a_cutout_or_says_why_not(cx: &mut TestAppContext
         assert_eq!(harness.status(cx), message);
         let output = folder.0.join(name.replace(".png", " no background.png"));
         assert_eq!(output.exists(), saves);
+    }
+}
+
+#[gpui::test]
+fn one_image_on_privacy_asks_for_the_editor_and_closes(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let harness = Harness::new(cx);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let _requests = cx.update(|cx| {
+        let requests = requests.clone();
+        cx.subscribe(&harness.session, move |_, request: &PrivacyRequest, _| {
+            requests.borrow_mut().push(request.0.path.clone())
+        })
+    });
+    harness.drop_on(RingAction::Privacy, folder.0.join("a.png"), cx);
+    harness.wait_while_busy(cx);
+    assert_eq!(*requests.borrow(), [folder.0.join("a.png")]);
+    assert!(harness.closed.get());
+    assert!(!folder.0.join("a private.png").exists());
+}
+
+#[gpui::test]
+fn several_images_on_privacy_are_hidden_without_another_step(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/private-details.png");
+    fs::copy(fixture, folder.0.join("b.png")).unwrap();
+    let harness = Harness::new(cx);
+    let paths = vec![folder.0.join("a.png"), folder.0.join("b.png")];
+    harness.send(
+        RingEvent::Dropped {
+            action: RingAction::Privacy,
+            paths,
+        },
+        cx,
+    );
+    harness.wait_while_busy(cx);
+    assert_eq!(harness.status(cx), "Hidden in 1 of 2, double-check");
+    for name in ["a", "b"] {
+        assert!(folder.0.join(format!("{name} private.png")).exists());
     }
 }

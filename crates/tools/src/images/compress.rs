@@ -8,9 +8,11 @@ use nori_core::{
     size::size_label,
     tool::{CancelToken, Outcome, Plan, PlannedFile, Tool, ToolError},
 };
-use nori_platform_macos::image::{compress_image, compressed_size, has_transparency, image_info};
+use nori_platform_macos::image::{compress_image, compressed_size, image_info};
 
-use super::{convert::ImageFormat, with_suffix};
+use super::{
+    common_format, convert::ImageFormat, format_of, saved_extension, saved_format, with_suffix,
+};
 
 const QUALITY: f64 = 0.75;
 
@@ -32,8 +34,7 @@ impl Tool for CompressImage {
         let mut sources = Vec::new();
         for input in inputs {
             let info = image_info(input).ok_or_else(|| ToolError::Unsupported(input.clone()))?;
-            let format = ImageFormat::from_type_identifier(&info.type_identifier)
-                .ok_or_else(|| ToolError::Failed("JPEG, HEIC or PNG only".into()))?;
+            let format = format_of(&info)?;
             sources.push((input, format, info.frames));
         }
 
@@ -55,11 +56,7 @@ impl Tool for CompressImage {
             original_bytes += bytes;
             compressed_bytes += estimate;
             loses_frames |= frames > 1;
-            let extension = input
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .filter(|_| target == format)
-                .unwrap_or(target.extension());
+            let extension = saved_extension(input, format, target);
             files.push(PlannedFile {
                 input: input.clone(),
                 output: names.beside(&with_suffix(input, "compressed"), extension),
@@ -103,20 +100,17 @@ impl Tool for CompressImage {
         cancel.check()?;
         Ok(Outcome {
             outputs: outputs.publish()?,
+            note: None,
         })
     }
 }
 
 fn compressed_format(input: &Path, format: ImageFormat) -> Result<ImageFormat, ToolError> {
-    if format != ImageFormat::Png {
-        return Ok(format);
-    }
-    let transparent = has_transparency(input).map_err(|error| ToolError::io(input, error))?;
-    Ok(if transparent {
-        ImageFormat::Png
+    if format == ImageFormat::Png {
+        common_format(input)
     } else {
-        ImageFormat::Jpeg
-    })
+        saved_format(input, format)
+    }
 }
 
 #[cfg(test)]

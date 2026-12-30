@@ -71,6 +71,7 @@ impl Tool for RemoveBackground {
         }
         Ok(Outcome {
             outputs: outputs.publish()?,
+            note: None,
         })
     }
 }

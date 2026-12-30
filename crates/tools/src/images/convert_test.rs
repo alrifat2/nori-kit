@@ -112,7 +112,7 @@ fn plan_rejects_missing_and_unsupported_inputs() {
 fn converts_to_every_format_and_keeps_the_original() {
     let folder = Folder::with(&[("animated.gif", "a.gif")]);
     let original = fs::read(folder.path("a.gif")).unwrap();
-    for format in ImageFormat::ALL {
+    for format in ImageFormat::available() {
         let tool = to(format);
         let plan = tool.plan(&[folder.path("a.gif")]).unwrap();
         let progress = RefCell::new(Vec::new());
@@ -127,7 +127,11 @@ fn converts_to_every_format_and_keeps_the_original() {
         assert_eq!(info.type_identifier, format.type_identifier());
         assert_eq!(*progress.borrow(), [1.0]);
     }
-    assert_eq!(folder.names(), ["a.gif", "a.heic", "a.jpg", "a.png"]);
+    let mut names = vec!["a.gif", "a.heic", "a.jpg", "a.png"];
+    if ImageFormat::Avif.is_writable() {
+        names.insert(0, "a.avif");
+    }
+    assert_eq!(folder.names(), names);
     assert_eq!(fs::read(folder.path("a.gif")).unwrap(), original);
 }
 
@@ -148,4 +152,23 @@ fn cancelling_or_failing_leaves_no_outputs() {
     let failed = tool.run(&plan, &|_| {}, &CancelToken::default());
     assert!(matches!(failed, Err(ToolError::Io { .. })));
     assert_eq!(folder.names(), ["a.png"]);
+}
+
+#[test]
+fn avif_images_convert_to_every_other_format() {
+    if !ImageFormat::Avif.is_writable() {
+        return;
+    }
+    let folder = Folder::with(&[("geotagged.jpg", "photo.jpg")]);
+    let input = folder.path("a.avif");
+    convert_image(&folder.path("photo.jpg"), &input, "public.avif").unwrap();
+    for format in [ImageFormat::Heic, ImageFormat::Jpeg, ImageFormat::Png] {
+        let tool = to(format);
+        let plan = tool.plan(std::slice::from_ref(&input)).unwrap();
+        let outcome = tool.run(&plan, &|_| {}, &CancelToken::default()).unwrap();
+        let info = image_info(&outcome.outputs[0]).unwrap();
+        assert_eq!(info.type_identifier, format.type_identifier());
+    }
+    let error = to(ImageFormat::Avif).plan(&[input]).unwrap_err();
+    assert_eq!(error.to_string(), "Already AVIF");
 }

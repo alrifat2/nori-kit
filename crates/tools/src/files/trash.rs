@@ -66,7 +66,10 @@ impl Tool for TrashFiles {
             }
             progress(outputs.len() as f32 / plan.files.len() as f32);
         }
-        Ok(Outcome { outputs })
+        Ok(Outcome {
+            outputs,
+            note: None,
+        })
     }
 }
 

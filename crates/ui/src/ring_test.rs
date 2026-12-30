@@ -130,11 +130,11 @@ fn hovering_convert_fans_out_formats_until_another_slice(cx: &mut TestAppContext
     cx.simulate_mouse_move(on_ring(CONVERT, 180.0), None, Modifiers::default());
     assert_eq!(state(cx), (None, 0, None));
     cx.simulate_mouse_move(on_ring(CONVERT, 100.0), None, Modifiers::default());
-    assert_eq!(state(cx), (Some(0), 3, None));
-    cx.simulate_mouse_move(on_ring(CONVERT, 180.0), None, Modifiers::default());
-    assert_eq!(state(cx), (Some(0), 3, Some(1)));
-    cx.simulate_mouse_move(on_ring(CONVERT + 0.35, 180.0), None, Modifiers::default());
-    assert_eq!(state(cx), (Some(0), 3, Some(2)));
+    assert_eq!(state(cx), (Some(0), 4, None));
+    cx.simulate_mouse_move(on_ring(CONVERT - 0.18, 180.0), None, Modifiers::default());
+    assert_eq!(state(cx), (Some(0), 4, Some(1)));
+    cx.simulate_mouse_move(on_ring(CONVERT + 0.18, 180.0), None, Modifiers::default());
+    assert_eq!(state(cx), (Some(0), 4, Some(2)));
     cx.simulate_mouse_move(on_ring(COMPRESS, 100.0), None, Modifiers::default());
     assert_eq!(state(cx), (Some(1), 0, None));
 }
@@ -154,7 +154,7 @@ fn dropping_on_an_option_reports_its_action(cx: &mut TestAppContext) {
         position: on_ring(CONVERT, 100.0),
         paths: ExternalPaths([path.clone()].into_iter().collect()),
     });
-    let option = on_ring(CONVERT, 180.0);
+    let option = on_ring(CONVERT - 0.18, 180.0);
     cx.simulate_event(FileDropEvent::Pending { position: option });
     cx.simulate_event(FileDropEvent::Submit { position: option });
     let expected = default_items()[0].options[1].action;
@@ -177,7 +177,7 @@ fn held_options_ignore_the_other_slices(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(on_ring(COMPRESS, 100.0), None, Modifiers::default());
     view.read_with(cx, |view, _| {
         assert_eq!(view.selected(), Some(0));
-        assert_eq!(view.options().len(), 3);
+        assert_eq!(view.options().len(), 4);
         assert!(view.covers(0.0, 100.0));
         assert!(!view.covers(0.0, 180.0));
     });

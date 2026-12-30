@@ -11,7 +11,7 @@ use nori_core::{
 };
 use nori_platform_macos::image::{Preview, crop_image, image_info, shown_size};
 
-use super::{convert::ImageFormat, with_suffix};
+use super::{convert::ImageFormat, format_of, saved_extension, saved_format, with_suffix};
 
 const PREVIEW_SIDE: u32 = 4096;
 
@@ -51,10 +51,8 @@ impl Tool for CropImage {
         if !self.edit.fits(size) {
             return Err(ToolError::Failed("Outside the image".into()));
         }
-        let extension = input
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or(format.extension());
+        let saved = saved_format(input, format)?;
+        let extension = saved_extension(input, format, saved);
         Ok(Plan {
             summary: format!("{} × {}", self.edit.size.width, self.edit.size.height),
             files: vec![PlannedFile {
@@ -79,7 +77,7 @@ impl Tool for CropImage {
             crop_image(
                 &file.input,
                 &temporary,
-                format.type_identifier(),
+                saved_format(&file.input, format)?.type_identifier(),
                 &self.edit,
             )
             .map_err(|error| ToolError::io(&file.input, error))?;
@@ -88,6 +86,7 @@ impl Tool for CropImage {
         cancel.check()?;
         Ok(Outcome {
             outputs: outputs.publish()?,
+            note: None,
         })
     }
 }
@@ -99,9 +98,7 @@ fn croppable(inputs: &[PathBuf]) -> Result<(&Path, ImageFormat), ToolError> {
         _ => return Err(ToolError::Failed("One image only".into())),
     };
     let info = image_info(input).ok_or_else(|| ToolError::Unsupported(input.clone()))?;
-    let format = ImageFormat::from_type_identifier(&info.type_identifier)
-        .ok_or_else(|| ToolError::Failed("JPEG, HEIC or PNG only".into()))?;
-    Ok((input, format))
+    Ok((input, format_of(&info)?))
 }
 
 #[cfg(test)]

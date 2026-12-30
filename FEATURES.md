@@ -8,12 +8,12 @@
 
 ## Images
 
-- [x] Convert to HEIC, JPEG or PNG
+- [x] Convert to HEIC, JPEG, PNG or AVIF
 - [x] Compress
 - [x] Crop: free, 1:1, 4:3 and 16:9
 - [x] Rotate, straighten and zoom, inside Crop
 - [x] Remove background
-- [ ] Blur or black out private information, remove geo-location, hardware info *(idea)*
+- [x] Blur or black out private information, found for you or highlighted by hand, remove geo-location, hardware info
 - [ ] Combine images into one PDF *(idea)*
 - [ ] Join images side by side or stacked *(idea)*
 - [ ] Read a QR code *(idea)*

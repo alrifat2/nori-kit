@@ -14,7 +14,7 @@ Hold `⌥` while dragging files and a ring of tools opens at your cursor. Drop t
 
 Everything runs on your Mac. No uploads, accounts or tracking, and your originals are never overwritten.
 
-- **Images:** convert, compress, crop, rotate, straighten and remove backgrounds
+- **Images:** convert, compress, crop, rotate, straighten, remove backgrounds, hide private details and strip location and camera info
 - **PDFs:** coming soon
 - **Videos:** coming soon
 - **Apps:** uninstall an app along with its leftover files

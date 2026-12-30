@@ -37,6 +37,7 @@ pub struct PlannedFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub outputs: Vec<PathBuf>,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

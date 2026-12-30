@@ -7,11 +7,12 @@ use std::{
     time::Instant,
 };
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, Size, TestAppContext, VisualTestContext};
 use nori_platform_macos::image::shown_size;
 use nori_tools::images::crop::load_crop_source;
 
 use super::*;
+use crate::editor::{BUTTON_SIZE, SMALLEST_WIDTH};
 
 const SCREEN: Size<f32> = Size {
     width: 1440.0,
@@ -42,7 +43,7 @@ impl Harness {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/transparent.png");
         fs::copy(fixture, &path).unwrap();
         let source = load_crop_source(&[path]).unwrap();
-        let layout = EditorLayout::new(source.size, SCREEN);
+        let layout = EditorLayout::new(source.size, SCREEN, CONTROLS);
         let request = CropRequest(source);
         let (editor, cx) =
             cx.add_window_view(|window, cx| CropEditor::new(request, layout, false, window, cx));
@@ -189,7 +190,7 @@ fn buttons_save_and_cancel(cx: &mut TestAppContext) {
 #[test]
 fn windows_fit_the_screen_and_leave_room_to_edit() {
     for (width, height) in [(6000, 4000), (4000, 6000), (16, 8), (9000, 300)] {
-        let layout = EditorLayout::new(PixelSize { width, height }, SCREEN);
+        let layout = EditorLayout::new(PixelSize { width, height }, SCREEN, CONTROLS);
         assert!(layout.window.width.as_f32() <= SCREEN.width * 0.75);
         assert!(layout.window.height.as_f32() <= SCREEN.height * 0.75);
         assert!(layout.window.width.as_f32() >= SMALLEST_WIDTH);

@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use nori_platform_macos::image::has_transparency;
+use nori_platform_macos::image::{can_write, convert_image, has_transparency};
 
 use super::*;
 
@@ -112,4 +112,19 @@ fn cancelling_or_failing_leaves_no_outputs() {
     let failed = RemoveBackground.run(&plan, &|_| {}, &CancelToken::default());
     assert!(matches!(failed, Err(ToolError::Io { .. })));
     assert_eq!(folder.names(), ["a.png"]);
+}
+
+#[test]
+fn avif_images_become_transparent_pngs() {
+    if !can_write("public.avif") {
+        return;
+    }
+    let folder = Folder::with(&[("ball-turned.jpg", "photo.jpg")]);
+    let input = folder.path("a.avif");
+    convert_image(&folder.path("photo.jpg"), &input, "public.avif").unwrap();
+    let plan = RemoveBackground.plan(&[input]).unwrap();
+    RemoveBackground
+        .run(&plan, &|_| {}, &CancelToken::default())
+        .unwrap();
+    assert!(has_transparency(&folder.path("a no background.png")).unwrap());
 }

@@ -3,7 +3,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use nori_platform_macos::image::convert_image;
+use nori_platform_macos::image::{convert_image, has_transparency};
 
 use super::*;
 
@@ -188,7 +188,7 @@ fn plan_rejects_missing_and_unsupported_inputs() {
         ));
     }
     let error = tool.plan(&[folder.fixture("animated.gif")]).unwrap_err();
-    assert_eq!(error.to_string(), "JPEG, HEIC or PNG only");
+    assert_eq!(error.to_string(), "JPEG, HEIC, PNG or AVIF only");
 }
 
 #[test]
@@ -269,4 +269,20 @@ fn transparent_png_stays_a_transparent_png() {
     assert!(has_transparency(&output).unwrap());
     assert!(fs::metadata(output).unwrap().len() < fs::metadata(input).unwrap().len());
     assert_eq!(folder.names(), ["a compressed.png", "a.png"]);
+}
+
+#[test]
+fn avif_images_are_compressed_as_avif() {
+    if !ImageFormat::Avif.is_writable() {
+        return;
+    }
+    let folder = Folder::new();
+    let input = folder.photo("a.avif", ImageFormat::Avif);
+    let tool = CompressImage;
+    let plan = tool.plan(std::slice::from_ref(&input)).unwrap();
+    let outcome = tool.run(&plan, &|_| {}, &CancelToken::default()).unwrap();
+    let output = folder.path("a compressed.avif");
+    assert_eq!(outcome.outputs, std::slice::from_ref(&output));
+    assert_eq!(image_info(&output).unwrap().type_identifier, "public.avif");
+    assert!(fs::metadata(output).unwrap().len() < fs::metadata(input).unwrap().len());
 }

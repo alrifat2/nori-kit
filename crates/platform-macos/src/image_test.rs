@@ -6,8 +6,6 @@ use objc2_image_io::{
     kCGImagePropertyTIFFOrientation,
 };
 
-use nori_core::crop::PixelRect;
-
 use super::*;
 
 fn fixture(name: &str) -> PathBuf {
@@ -37,9 +35,53 @@ fn reads_type_and_frame_count() {
 }
 
 #[test]
+fn knows_which_formats_can_be_written() {
+    assert!(can_write("public.jpeg"));
+    assert!(!can_write("org.webmproject.webp"));
+}
+
+#[test]
 fn keeps_location_and_orientation() {
-    let output = output("geotagged.heic");
-    convert_image(&fixture("geotagged.jpg"), &output, "public.heic").unwrap();
+    for extension in ["heic", "avif"] {
+        let kind = format!("public.{extension}");
+        if can_write(&kind) {
+            keeps_location_and_orientation_in(&kind, extension);
+        }
+    }
+}
+
+fn shown_colors(path: &Path) -> Vec<[bool; 3]> {
+    let (size, bytes) = whole(path);
+    [(1, 1), (3, 1), (1, 3), (3, 3)]
+        .map(|(x, y)| color_at(size, &bytes, size.width * x / 4, size.height * y / 4))
+        .to_vec()
+}
+
+#[test]
+fn avif_copies_of_turned_photos_look_the_same() {
+    if !can_write(AVIF_TYPE) {
+        return;
+    }
+    let (plain, turned, saved) = (
+        output("avif.bmp"),
+        output("avif-turned.png"),
+        output("avif-saved.avif"),
+    );
+    fs::write(&plain, bitmap(80, 48)).unwrap();
+    for orientation in 1..=8 {
+        oriented_copy(&plain, &turned, orientation);
+        convert_image(&turned, &saved, AVIF_TYPE).unwrap();
+        assert_eq!(shown_size(&saved).unwrap(), shown_size(&turned).unwrap());
+        assert_eq!(shown_colors(&saved), shown_colors(&turned), "{orientation}");
+    }
+    for path in [plain, turned, saved] {
+        fs::remove_file(path).unwrap();
+    }
+}
+
+fn keeps_location_and_orientation_in(kind: &str, extension: &str) {
+    let output = output(&format!("geotagged.{extension}"));
+    convert_image(&fixture("geotagged.jpg"), &output, kind).unwrap();
     let source = open(&output).unwrap();
     let properties = unsafe { source.properties_at_index(0, None) }.unwrap();
     let properties = unsafe { properties.cast_unchecked::<CFString, CFType>() };
@@ -52,7 +94,8 @@ fn keeps_location_and_orientation() {
     let orientation = number(properties, unsafe { kCGImagePropertyOrientation });
     fs::remove_file(output).unwrap();
     assert!((latitude - 1.5).abs() < 0.001);
-    assert_eq!(orientation, 6.0);
+    let expected = if kind == AVIF_TYPE { 1.0 } else { 6.0 };
+    assert_eq!(orientation, expected);
 }
 
 #[test]

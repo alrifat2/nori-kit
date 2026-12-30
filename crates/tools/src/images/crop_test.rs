@@ -3,6 +3,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+use nori_platform_macos::image::convert_image;
+
 use super::*;
 
 const EDIT: CropEdit = CropEdit {
@@ -76,7 +78,10 @@ fn plan_rejects_what_cannot_be_cropped() {
         tool.plan(&[folder.path("notes.txt")]),
         Err(ToolError::Unsupported(_))
     ));
-    assert_eq!(message(&[folder.path("a.gif")]), "JPEG, HEIC or PNG only");
+    assert_eq!(
+        message(&[folder.path("a.gif")]),
+        "JPEG, HEIC, PNG or AVIF only"
+    );
     assert_eq!(
         message(&[folder.path("a.png"), folder.path("a.png")]),
         "One image only"
@@ -135,4 +140,45 @@ fn crop_sources_carry_the_upright_size_and_a_preview() {
     let source = load_crop_source(&[folder.path("a.jpg")]).unwrap();
     assert_eq!((source.size.width, source.size.height), (8, 16));
     assert!(source.preview.draw(EDIT.placement(), EDIT.size).is_ok());
+}
+
+#[test]
+fn avif_images_are_cropped_upright_and_stay_avif() {
+    if !ImageFormat::Avif.is_writable() {
+        return;
+    }
+    let folder = Folder::with(&[("geotagged.jpg", "photo.jpg")]);
+    let input = folder.path("a.avif");
+    convert_image(&folder.path("photo.jpg"), &input, "public.avif").unwrap();
+    let source = load_crop_source(std::slice::from_ref(&input)).unwrap();
+    assert_eq!((source.size.width, source.size.height), (8, 16));
+    for degrees in [0.0, 90.0] {
+        let edit = CropEdit {
+            degrees,
+            center: (4.0, 8.0),
+            size: PixelSize {
+                width: 4,
+                height: 4,
+            },
+        };
+        let edit = if degrees == 0.0 {
+            edit
+        } else {
+            CropEdit {
+                center: (8.0, 4.0),
+                ..edit
+            }
+        };
+        let tool = CropImage { edit };
+        let plan = tool.plan(std::slice::from_ref(&input)).unwrap();
+        let outcome = tool.run(&plan, &|_| {}, &CancelToken::default()).unwrap();
+        let output = &outcome.outputs[0];
+        assert_eq!(image_info(output).unwrap().type_identifier, "public.avif");
+        let size = shown_size(output).unwrap();
+        assert_eq!((size.width, size.height), (4, 4));
+    }
+    assert_eq!(
+        folder.names(),
+        ["a cropped 2.avif", "a cropped.avif", "a.avif", "photo.jpg"]
+    );
 }

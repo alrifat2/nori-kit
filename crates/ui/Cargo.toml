@@ -17,6 +17,10 @@ harness = false
 name = "crop_snapshot"
 harness = false
 
+[[test]]
+name = "privacy_snapshot"
+harness = false
+
 [dependencies]
 nori-core.workspace = true
 nori-platform-macos.workspace = true

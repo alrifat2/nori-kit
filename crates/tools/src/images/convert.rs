@@ -4,23 +4,36 @@ use nori_core::{
     output::{OutputNames, StagedOutputs},
     tool::{CancelToken, Outcome, Plan, PlannedFile, Tool, ToolError},
 };
-use nori_platform_macos::image::{convert_image, image_info};
+use nori_platform_macos::image::{can_write, convert_image, image_info};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
     Heic,
     Jpeg,
     Png,
+    Avif,
 }
 
 impl ImageFormat {
-    pub const ALL: [Self; 3] = [Self::Heic, Self::Jpeg, Self::Png];
+    const ALL: [Self; 4] = [Self::Heic, Self::Jpeg, Self::Png, Self::Avif];
+
+    pub fn available() -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|format| format.is_writable())
+            .collect()
+    }
+
+    pub(super) fn is_writable(self) -> bool {
+        self != Self::Avif || can_write(self.type_identifier())
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Heic => "HEIC",
             Self::Jpeg => "JPEG",
             Self::Png => "PNG",
+            Self::Avif => "AVIF",
         }
     }
 
@@ -29,6 +42,7 @@ impl ImageFormat {
             Self::Heic => "heic",
             Self::Jpeg => "jpg",
             Self::Png => "png",
+            Self::Avif => "avif",
         }
     }
 
@@ -43,6 +57,7 @@ impl ImageFormat {
             Self::Heic => "public.heic",
             Self::Jpeg => "public.jpeg",
             Self::Png => "public.png",
+            Self::Avif => "public.avif",
         }
     }
 }
@@ -107,6 +122,7 @@ impl Tool for ConvertImage {
         cancel.check()?;
         Ok(Outcome {
             outputs: outputs.publish()?,
+            note: None,
         })
     }
 }

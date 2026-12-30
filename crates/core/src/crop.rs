@@ -20,6 +20,33 @@ impl PixelRect {
         ends_inside(self.x, self.width, size.width) && ends_inside(self.y, self.height, size.height)
     }
 
+    pub fn overlap(&self, other: &Self) -> Option<Self> {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        (right > x && bottom > y).then(|| Self {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        })
+    }
+
+    pub fn joined(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self {
+            x,
+            y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
+    }
+
+    pub fn area(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
     pub fn as_stored(&self, shown: PixelSize, orientation: u32) -> Self {
         let from_right = shown.width - self.x - self.width;
         let from_bottom = shown.height - self.y - self.height;

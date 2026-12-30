@@ -1,7 +1,7 @@
 use std::{io, path::Path};
 
 use nori_core::{
-    crop::{PixelSize, swaps_sides},
+    crop::{PixelRect, PixelSize, swaps_sides},
     crop_board::{CropEdit, Placement},
 };
 use objc2::rc::autoreleasepool;
@@ -22,9 +22,10 @@ use objc2_image_io::{
     kCGImageSourceThumbnailMaxPixelSize,
 };
 
-const QUALITY: f64 = 0.9;
+pub(crate) const QUALITY: f64 = 0.9;
 const HEIC_TYPE: &str = "public.heic";
 pub(crate) const PNG_TYPE: &str = "public.png";
+const AVIF_TYPE: &str = "public.avif";
 const PDF_TYPE: &str = "com.adobe.pdf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +43,14 @@ pub fn image_info(path: &Path) -> Option<ImageInfo> {
             type_identifier,
             frames,
         })
+    })
+}
+
+pub fn can_write(type_identifier: &str) -> bool {
+    autoreleasepool(|_| {
+        let kinds = unsafe { CGImageDestination::type_identifiers() };
+        let kinds = unsafe { kinds.cast_unchecked::<CFString>() };
+        kinds.iter().any(|kind| kind.to_string() == type_identifier)
     })
 }
 
@@ -165,14 +174,7 @@ impl Preview {
             if self.opaque {
                 return Ok(bytes);
             }
-            for pixel in bytes.as_chunks_mut::<4>().0 {
-                let alpha = u32::from(pixel[3]);
-                if alpha > 0 && alpha < 255 {
-                    for channel in &mut pixel[..3] {
-                        *channel = (u32::from(*channel) * 255 / alpha).min(255) as u8;
-                    }
-                }
-            }
+            unpremultiply(&mut bytes);
             Ok(bytes)
         })
     }
@@ -193,7 +195,9 @@ pub fn crop_image(
         let index = unsafe { source.primary_image_index() };
         let image = unsafe { source.image_at_index(index, None) }
             .ok_or_else(|| io::Error::other("the image cannot be read"))?;
-        let plain_area = edit.plain_area(layout.shown());
+        let plain_area = edit
+            .plain_area(layout.shown())
+            .filter(|_| layout.orientation == 1 || type_identifier != AVIF_TYPE);
         let cropped = match plain_area {
             Some(area) => {
                 let stored = area.as_stored(layout.shown(), layout.orientation);
@@ -229,6 +233,31 @@ pub fn crop_image(
     })
 }
 
+pub(crate) fn upright_image(
+    source: &CGImageSource,
+) -> io::Result<(CFRetained<CGImage>, PixelSize)> {
+    let layout = stored_layout(source)?;
+    let size = layout.shown();
+    let stored = unsafe { source.image_at_index(source.primary_image_index(), None) }
+        .ok_or_else(|| io::Error::other("the image cannot be read"))?;
+    let image = if layout.orientation == 1 {
+        stored
+    } else {
+        redrawn(&stored, &everything(size), layout.orientation)?
+    };
+    Ok((image, size))
+}
+
+pub(crate) fn everything(size: PixelSize) -> CropEdit {
+    let area = PixelRect {
+        x: 0,
+        y: 0,
+        width: size.width,
+        height: size.height,
+    };
+    CropEdit::plain(area, size)
+}
+
 pub(crate) fn redrawn(
     image: &CGImage,
     edit: &CropEdit,
@@ -256,6 +285,15 @@ pub(crate) fn matching_context(
         })
         .or_else(|| CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })))
         .ok_or(io::ErrorKind::OutOfMemory)?;
+    colored_context(image, size, opaque, &colors)
+}
+
+pub(crate) fn colored_context(
+    image: &CGImage,
+    size: PixelSize,
+    opaque: bool,
+    colors: &CGColorSpace,
+) -> io::Result<CFRetained<CGContext>> {
     let alpha = if opaque {
         CGImageAlphaInfo::NoneSkipLast
     } else {
@@ -273,7 +311,7 @@ pub(crate) fn matching_context(
             size.height as usize,
             bits,
             0,
-            Some(&colors),
+            Some(colors),
             alpha.0 | order.0,
         )
     }
@@ -335,7 +373,7 @@ fn upright(orientation: u32) -> CGAffineTransform {
     }
 }
 
-fn screen_context(
+pub(crate) fn screen_context(
     bytes: &mut [u8],
     width: usize,
     height: usize,
@@ -356,7 +394,40 @@ fn screen_context(
     .ok_or_else(|| io::Error::other("the image cannot be drawn"))
 }
 
-fn is_opaque(image: &CGImage) -> bool {
+pub(crate) fn unpremultiply(bytes: &mut [u8]) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha > 0 && alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = (u32::from(*channel) * 255 / alpha).min(255) as u8;
+            }
+        }
+    }
+}
+
+pub(crate) fn gray_image(
+    shades: &mut [u8],
+    width: usize,
+    height: usize,
+) -> io::Result<CFRetained<CGImage>> {
+    assert_eq!(shades.len(), width * height);
+    let gray = CGColorSpace::new_device_gray();
+    let context = unsafe {
+        CGBitmapContextCreate(
+            shades.as_mut_ptr().cast(),
+            width,
+            height,
+            8,
+            width,
+            gray.as_deref(),
+            CGImageAlphaInfo::None.0,
+        )
+    }
+    .ok_or(io::ErrorKind::OutOfMemory)?;
+    CGBitmapContextCreateImage(Some(&context)).ok_or_else(|| io::ErrorKind::OutOfMemory.into())
+}
+
+pub(crate) fn is_opaque(image: &CGImage) -> bool {
     [
         CGImageAlphaInfo::None,
         CGImageAlphaInfo::NoneSkipFirst,
@@ -456,7 +527,7 @@ fn write(
     let url = CFURL::from_file_path(output).ok_or(io::ErrorKind::InvalidFilename)?;
     let kind = CFString::from_str(type_identifier);
     let destination = unsafe { CGImageDestination::with_url(&url, &kind, 1, None) };
-    encode(source, destination, quality)
+    encode(source, destination, type_identifier, quality)
 }
 
 fn encode_in_memory(
@@ -467,15 +538,21 @@ fn encode_in_memory(
     let data = CFMutableData::new(None, 0).ok_or(io::ErrorKind::OutOfMemory)?;
     let kind = CFString::from_str(type_identifier);
     let destination = unsafe { CGImageDestination::with_data(&data, &kind, 1, None) };
-    encode(source, destination, quality)?;
+    encode(source, destination, type_identifier, quality)?;
     Ok(data)
 }
 
 fn encode(
     source: &CGImageSource,
     destination: Option<CFRetained<CGImageDestination>>,
+    type_identifier: &str,
     quality: f64,
 ) -> io::Result<()> {
+    if type_identifier == AVIF_TYPE && stored_layout(source)?.orientation != 1 {
+        let (image, _) = upright_image(source)?;
+        let properties = upright_properties(source, quality)?;
+        return encode_pixels(&image, destination, &properties);
+    }
     let destination =
         destination.ok_or_else(|| io::Error::other("this image format cannot be written"))?;
     let options = encoding_options(quality);
@@ -492,6 +569,27 @@ fn encode(
     } else {
         Err(io::Error::other("the image cannot be encoded"))
     }
+}
+
+fn upright_properties(
+    source: &CGImageSource,
+    quality: f64,
+) -> io::Result<CFRetained<CFMutableDictionary>> {
+    let properties = unsafe {
+        let properties = source.properties_at_index(source.primary_image_index(), None);
+        CFMutableDictionary::new_copy(None, 0, properties.as_deref())
+    }
+    .ok_or(io::ErrorKind::OutOfMemory)?;
+    let editable = unsafe { properties.cast_unchecked::<CFString, CFType>() };
+    let (quality_key, orientation_key) = unsafe {
+        (
+            kCGImageDestinationLossyCompressionQuality,
+            kCGImagePropertyOrientation,
+        )
+    };
+    editable.set(quality_key, CFNumber::new_f64(quality).as_ref());
+    editable.set(orientation_key, CFNumber::new_i32(1).as_ref());
+    Ok(properties)
 }
 
 pub(crate) fn open_image(path: &Path) -> io::Result<CFRetained<CGImageSource>> {
