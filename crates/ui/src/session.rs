@@ -7,7 +7,7 @@ use nori_core::{
     tool::{Plan, Tool, ToolError},
 };
 use nori_tools::{
-    files::{airdrop::AirDropFiles, trash::TrashFiles},
+    files::{airdrop::AirDropFiles, share::ShareFiles, trash::TrashFiles},
     images::{
         background::RemoveBackground,
         compress::CompressImage,
@@ -49,15 +49,15 @@ fn tool_for(action: RingAction) -> Option<Arc<dyn Tool>> {
         RingAction::Background => Some(Arc::new(RemoveBackground)),
         RingAction::Privacy => Some(Arc::new(ProtectImage::default())),
         RingAction::Trash => Some(Arc::new(TrashFiles)),
-        RingAction::Convert | RingAction::Crop | RingAction::AirDrop | RingAction::ComingSoon => {
-            None
-        }
+        RingAction::AirDrop => Some(Arc::new(AirDropFiles)),
+        RingAction::Share => Some(Arc::new(ShareFiles)),
+        RingAction::Convert | RingAction::Crop | RingAction::More => None,
     }
 }
 
 pub fn opens_window(action: RingAction, paths: &[PathBuf]) -> bool {
     match action {
-        RingAction::Crop | RingAction::AirDrop => true,
+        RingAction::Crop | RingAction::AirDrop | RingAction::Share => true,
         RingAction::Privacy => paths.len() == 1,
         _ => false,
     }
@@ -65,8 +65,11 @@ pub fn opens_window(action: RingAction, paths: &[PathBuf]) -> bool {
 
 pub struct SessionClosed;
 
-#[derive(Debug, Clone)]
-pub struct AirDropRequest(pub Plan);
+#[derive(Clone)]
+pub struct SharingRequest {
+    pub tool: Arc<dyn Tool>,
+    pub plan: Plan,
+}
 
 pub struct Session {
     ring: Entity<RingView>,
@@ -75,7 +78,7 @@ pub struct Session {
 }
 
 impl EventEmitter<SessionClosed> for Session {}
-impl EventEmitter<AirDropRequest> for Session {}
+impl EventEmitter<SharingRequest> for Session {}
 impl EventEmitter<CropRequest> for Session {}
 impl EventEmitter<PrivacyRequest> for Session {}
 
@@ -109,33 +112,37 @@ impl Session {
         if !self.is_picking() {
             return;
         }
-        if action == RingAction::ComingSoon {
-            self.finish_with_message("Coming soon", cx);
-        } else if opens_window(action, &paths) {
-            match action {
-                RingAction::Crop => {
-                    self.open_window(move || load_crop_source(&paths).map(CropRequest), cx)
-                }
-                RingAction::AirDrop => {
-                    self.open_window(move || AirDropFiles.plan(&paths).map(AirDropRequest), cx)
-                }
-                _ => self.open_window(move || load_privacy_source(&paths).map(PrivacyRequest), cx),
+        let opens_window = opens_window(action, &paths);
+        match (action, tool_for(action)) {
+            (RingAction::Crop, _) => {
+                self.open_window(move || load_crop_source(&paths).map(CropRequest), cx)
             }
-        } else if let Some(tool) = tool_for(action) {
-            self.run_dropped(action, tool, paths, cx);
-        } else {
-            self.plan_options(action, paths, cx);
+            (RingAction::Privacy, _) if opens_window => {
+                self.open_window(move || load_privacy_source(&paths).map(PrivacyRequest), cx)
+            }
+            (_, Some(tool)) if opens_window => self.open_window(
+                move || {
+                    let plan = tool.plan(&paths)?;
+                    Ok(SharingRequest { tool, plan })
+                },
+                cx,
+            ),
+            (_, Some(tool)) => self.run_dropped(action, tool, paths, cx),
+            (_, None) => self.plan_options(action, paths, cx),
         }
     }
 
     fn picked(&mut self, action: RingAction, cx: &mut Context<Self>) {
         match (action, &self.stage) {
-            (RingAction::ComingSoon, Stage::Picking) => self.set_status("Coming soon", cx),
             (_, Stage::Picking) => self.set_status("Drop a file", cx),
             (_, Stage::Choosing(choices)) => {
                 let choice = choices.iter().find(|choice| choice.item.action == action);
-                if let Some(choice) = choice.cloned() {
-                    self.run(action, choice.tool, choice.plan, cx);
+                if let Some(Choice { tool, plan, .. }) = choice.cloned() {
+                    if action == RingAction::Share {
+                        self.close_with(SharingRequest { tool, plan }, cx);
+                    } else {
+                        self.run(action, tool, plan, cx);
+                    }
                 }
             }
             _ => {}
@@ -165,15 +172,20 @@ impl Session {
         cx.spawn(async move |session, cx| {
             let result = loading.await;
             let _ = session.update(cx, |session, cx| match result {
-                Ok(request) => {
-                    session.stage = Stage::Closing;
-                    cx.emit(request);
-                    cx.emit::<SessionClosed>(SessionClosed);
-                }
+                Ok(request) => session.close_with(request, cx),
                 Err(error) => session.planning_failed(error, cx),
             });
         })
         .detach();
+    }
+
+    fn close_with<Request: 'static>(&mut self, request: Request, cx: &mut Context<Self>)
+    where
+        Self: EventEmitter<Request>,
+    {
+        self.stage = Stage::Closing;
+        cx.emit(request);
+        cx.emit::<SessionClosed>(SessionClosed);
     }
 
     fn run_dropped(

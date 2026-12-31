@@ -1,7 +1,6 @@
 use std::{
     cell::RefCell,
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,14 +15,13 @@ use nori_core::{
     drag::{DragAction, DragTracker},
     geometry::keep_inside,
     job::{Job, JobEvent},
-    tool::{Plan, ToolError},
+    tool::ToolError,
 };
 use nori_platform_macos::{
     backdrop::{RingBackdrop, reduce_motion, stay_visible},
     focus::{FrontmostApp, is_active},
     input::{self, CursorPosition},
 };
-use nori_tools::files::airdrop::AirDropFiles;
 
 use crate::{
     crop_editor::{CONTROLS, CropEditor, CropRequest},
@@ -32,7 +30,7 @@ use crate::{
     motion::{self, CLOSING_TIME, OPENING_TIME, Pose},
     privacy_editor::{PrivacyEditor, PrivacyRequest},
     ring::{OPTIONS_MARGIN, RingEvent, RingView},
-    session::{AirDropRequest, Session, SessionClosed, opens_window},
+    session::{Session, SessionClosed, SharingRequest, opens_window},
 };
 
 pub const INNER_RADIUS: f32 = 45.0;
@@ -145,9 +143,12 @@ impl Overlay {
             });
             let sharing = cx.subscribe(&session, {
                 let waiting_app = waiting_app.clone();
-                move |_, request: &AirDropRequest, cx| {
-                    let (plan, app) = (request.0.clone(), waiting_app.take());
-                    cx.defer(move |cx| open_airdrop(plan, app, cx));
+                move |_, request: &SharingRequest, cx| {
+                    let request = request.clone();
+                    let app = waiting_app
+                        .take()
+                        .or_else(|| FrontmostApp::current().map(Rc::new));
+                    cx.defer(move |cx| open_sharing(request, app, cx));
                 }
             });
             let closing = cx.subscribe(&session, {
@@ -339,13 +340,13 @@ fn open_editor<Editor: Render + EventEmitter<EditorClosed>>(
     .detach();
 }
 
-fn open_airdrop(plan: Plan, previous_app: Option<Rc<FrontmostApp>>, cx: &mut App) {
+fn open_sharing(request: SharingRequest, previous_app: Option<Rc<FrontmostApp>>, cx: &mut App) {
     let (sender, mut events) = mpsc::unbounded();
-    let job = Job::start(Arc::new(AirDropFiles), plan, move |event| {
+    let job = Job::start(request.tool, request.plan, move |event| {
         let _ = sender.unbounded_send(event);
     });
     if let Err(error) = job {
-        eprintln!("AirDrop did not open: {error}");
+        eprintln!("Sharing did not open: {error}");
     }
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(event) = events.next().await {

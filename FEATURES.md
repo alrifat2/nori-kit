@@ -61,7 +61,7 @@
 
 - [x] Move to Trash
 - [x] AirDrop
-- [ ] Share: Messages, Mail
+- [x] Share: Messages, Mail and every other app in the macOS share sheet
 - [ ] Copy the file path *(idea)*
 - [ ] Rename many files at once *(idea)*
 - [ ] Move or copy to a favorite folder *(idea)*

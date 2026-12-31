@@ -9,7 +9,7 @@ use std::{
 
 use gpui::{AppContext, TestAppContext};
 
-use nori_platform_macos::{airdrop::can_send, image::convert_image, trash::trash_folder};
+use nori_platform_macos::{image::convert_image, sharing::can_airdrop, trash::trash_folder};
 
 use nori_tools::images::convert::ImageFormat;
 
@@ -145,7 +145,6 @@ fn other_files_and_tools_show_a_message_then_close(cx: &mut TestAppContext) {
         (RingAction::Compress, "Images only"),
         (RingAction::Background, "Images only"),
         (RingAction::Privacy, "Images only"),
-        (RingAction::ComingSoon, "Coming soon"),
     ] {
         let harness = Harness::new(cx);
         harness.drop_on(action, folder.0.join("notes.txt"), cx);
@@ -257,8 +256,10 @@ fn dropping_on_airdrop_asks_for_its_window_and_closes(cx: &mut TestAppContext) {
     let requests = Rc::new(RefCell::new(Vec::new()));
     let _requests = cx.update(|cx| {
         let requests = requests.clone();
-        cx.subscribe(&harness.session, move |_, request: &AirDropRequest, _| {
-            requests.borrow_mut().push(request.0.files[0].input.clone())
+        cx.subscribe(&harness.session, move |_, request: &SharingRequest, _| {
+            requests
+                .borrow_mut()
+                .push(request.plan.files[0].input.clone())
         })
     });
     harness.drop_on(RingAction::AirDrop, folder.0.join("missing.txt"), cx);
@@ -269,18 +270,52 @@ fn dropping_on_airdrop_asks_for_its_window_and_closes(cx: &mut TestAppContext) {
     let harness = Harness::new(cx);
     let _requests = cx.update(|cx| {
         let requests = requests.clone();
-        cx.subscribe(&harness.session, move |_, request: &AirDropRequest, _| {
-            requests.borrow_mut().push(request.0.files[0].input.clone())
+        cx.subscribe(&harness.session, move |_, request: &SharingRequest, _| {
+            requests
+                .borrow_mut()
+                .push(request.plan.files[0].input.clone())
         })
     });
     harness.drop_on(RingAction::AirDrop, file.clone(), cx);
     harness.wait_while_busy(cx);
-    if can_send(std::slice::from_ref(&file)) {
+    if can_airdrop(std::slice::from_ref(&file)) {
         assert_eq!(*requests.borrow(), [file]);
         assert!(harness.closed.get());
     } else {
         assert_eq!(harness.status(cx), "AirDrop is off");
         assert!(requests.borrow().is_empty());
+    }
+}
+
+#[gpui::test]
+fn sharing_opens_from_the_option_or_from_more(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let file = folder.0.join("notes.txt");
+    for start in [RingAction::Share, RingAction::More] {
+        let harness = Harness::new(cx);
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let _requests = cx.update(|cx| {
+            let requests = requests.clone();
+            cx.subscribe(&harness.session, move |_, request: &SharingRequest, _| {
+                let input = request.plan.files[0].input.clone();
+                requests
+                    .borrow_mut()
+                    .push((request.tool.id().to_owned(), input))
+            })
+        });
+        harness.drop_on(start, file.clone(), cx);
+        harness.wait_while_busy(cx);
+        if start == RingAction::More {
+            assert_eq!(harness.options(cx), ["Share"]);
+            assert_eq!(harness.status(cx), "1 item");
+            assert!(requests.borrow().is_empty());
+            harness.send(RingEvent::Picked(RingAction::Share), cx);
+        }
+        assert_eq!(
+            *requests.borrow(),
+            [("share-files".to_owned(), file.clone())]
+        );
+        assert!(harness.closed.get());
     }
 }
 

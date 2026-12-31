@@ -94,6 +94,9 @@ fn main() {
             .save(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ring-{name}.png")))
             .unwrap();
     };
+    hover("more", -92.0, -38.0, 0);
+    hover("more-share", -185.0, -77.0, 0);
+    hover("hub", 0.0, 0.0, 0);
     hover("options-opening", 38.0, -92.0, 60);
     hover("options", 69.0, -166.0, 500);
     hover("options-gliding", 121.0, -133.0, 40);

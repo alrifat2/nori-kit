@@ -9,8 +9,9 @@ pub enum RingAction {
     Background,
     Privacy,
     AirDrop,
+    More,
+    Share,
     Trash,
-    ComingSoon,
     ConvertTo(ImageFormat),
 }
 
@@ -47,7 +48,10 @@ pub fn default_items() -> Vec<RingItem> {
         item!("Background", "lucide/image-sparkles", Background),
         item!("Privacy", "lucide/hat-glasses", Privacy),
         item!("AirDrop", "airdrop", AirDrop),
-        item!("More", "lucide/circle-ellipsis", ComingSoon),
+        RingItem {
+            options: vec![item!("Share", "lucide/share", Share)],
+            ..item!("More", "lucide/circle-ellipsis", More)
+        },
         item!("Trash", "lucide/trash-2", Trash),
     ]
 }

@@ -98,6 +98,10 @@ impl OptionFan {
                     .border_color(rgba(0xffffff33))
                     .into_any_element(),
             );
+            let label = match item.icon {
+                Some(icon) => glyph(icon, pop * scale, color),
+                None => div().child(item.label.clone()).into_any_element(),
+            };
             labels.push(
                 circle(point(center + dx, center + dy), radius)
                     .flex()
@@ -107,7 +111,7 @@ impl OptionFan {
                     .text_color(color)
                     .text_size(px(12.0 * pop * scale))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(item.label.clone())
+                    .child(label)
                     .into_any_element(),
             );
         }
@@ -633,6 +637,15 @@ fn paint_effect(ring: Ring, effect: Effect, bounds: Bounds<Pixels>, window: &mut
     }
 }
 
+fn glyph(icon: &'static [u8], scale: f32, color: gpui::Rgba) -> AnyElement {
+    svg()
+        .data(icon)
+        .size(px(ICON_SIZE))
+        .with_transformation(Transformation::scale(size(scale, scale)))
+        .text_color(color)
+        .into_any_element()
+}
+
 fn circle(center: Point<f32>, radius: f32) -> gpui::Div {
     div()
         .absolute()
@@ -682,14 +695,8 @@ impl Render for RingView {
                 rgba(0xffffffb3)
             };
             let pop = since_shown.map_or(1.0, |elapsed| motion::glyph_scale(elapsed, slice));
-            let glyph_scale = pop * scale;
             let glyph: AnyElement = match item.icon {
-                Some(icon) => svg()
-                    .data(icon)
-                    .size(px(ICON_SIZE))
-                    .with_transformation(Transformation::scale(size(glyph_scale, glyph_scale)))
-                    .text_color(color)
-                    .into_any_element(),
+                Some(icon) => glyph(icon, pop * scale, color),
                 None => div()
                     .text_color(color)
                     .opacity(pop.clamp(0.0, 1.0))
