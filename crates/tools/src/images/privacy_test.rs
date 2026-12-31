@@ -8,7 +8,7 @@ use nori_core::crop::PixelRect;
 use nori_platform_macos::image::convert_image;
 
 use super::*;
-use crate::images::convert::ImageFormat;
+use crate::{images::convert::ImageFormat, privacy::load_privacy_source};
 
 struct Folder(PathBuf);
 
@@ -146,7 +146,8 @@ fn avif_images_are_covered_and_stay_avif() {
 fn chosen_areas_are_covered_instead_of_found_ones() {
     let folder = Folder::with(&[(IMAGE, "a.png"), (IMAGE, "b.png")]);
     let source = load_privacy_source(&[folder.path("a.png")]).unwrap();
-    let size = source.image.size();
+    let image = source.page(0).unwrap();
+    let size = image.size();
     let area = PrivateArea::Details(PixelRect {
         x: 0,
         y: 0,
@@ -166,7 +167,7 @@ fn chosen_areas_are_covered_instead_of_found_ones() {
         let outcome = tool.run(&plan, &|_| {}, &CancelToken::default()).unwrap();
         assert_eq!(outcome.note.as_deref(), Some(note));
         let saved = CleanImage::open(&outcome.outputs[0]).unwrap();
-        let expected = source.image.preview(&chosen, size).unwrap();
+        let expected = image.preview(&chosen, size).unwrap();
         let shown = saved.preview(&[], size).unwrap();
         assert!(expected.iter().zip(&shown).all(|(a, b)| a.abs_diff(*b) < 3));
     }

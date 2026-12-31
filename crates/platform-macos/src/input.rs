@@ -1,10 +1,12 @@
+use std::path::PathBuf;
+
 use nori_core::drag::DragSample;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
     NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardNameDrag, NSPasteboardTypeFileURL,
     NSScreen,
 };
-use objc2_foundation::{NSNumber, NSPointInRect, ns_string};
+use objc2_foundation::{NSNumber, NSPointInRect, NSURL, ns_string};
 
 fn drag_pasteboard() -> Retained<NSPasteboard> {
     NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag })
@@ -22,6 +24,15 @@ pub fn drag_has_files() -> bool {
     drag_pasteboard()
         .types()
         .is_some_and(|types| types.containsObject(unsafe { NSPasteboardTypeFileURL }))
+}
+
+pub fn dragged_files() -> Vec<PathBuf> {
+    let items = drag_pasteboard().pasteboardItems();
+    let files = items.iter().flatten().filter_map(|item| {
+        let location = item.stringForType(unsafe { NSPasteboardTypeFileURL })?;
+        NSURL::URLWithString(&location)?.to_file_path()
+    });
+    files.collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

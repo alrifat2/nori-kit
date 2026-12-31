@@ -4,7 +4,7 @@
 
 - [x] `⌥` while dragging files: opens the file ring at the cursor
 - [ ] `⌥⌘` with nothing selected: opens the Utility ring
-- [ ] Show different tools depending on the file type being dragged
+- [x] Show different tools depending on the file type being dragged
 
 ## Images
 
@@ -14,21 +14,42 @@
 - [x] Rotate, straighten and zoom, inside Crop
 - [x] Remove background
 - [x] Blur or black out private information, found for you or highlighted by hand, remove geo-location, hardware info
-- [ ] Combine images into one PDF *(idea)*
-- [ ] Join images side by side or stacked *(idea)*
+- [x] Combine images into one PDF
+- [x] Join images side by side or stacked
 - [ ] Read a QR code *(idea)*
 
 ## PDF
 
-- [ ] Merge *(idea)*
-- [ ] Split, or pull out pages *(idea)*
-- [ ] Compress *(idea)*
-- [ ] Rotate, reorder and delete pages *(idea)*
-- [ ] Turn pages into images *(idea)*
-- [ ] Make a scan searchable *(idea)*
-- [ ] Add or remove a password you know *(idea)*
-- [ ] Sign *(idea)*
-- [ ] Permanently black out text *(idea)*
+- [x] Merge
+- [x] Split, or pull out pages
+- [x] Compress
+- [x] Rotate, reorder and delete pages
+- [x] Convert to PNG, in a folder when there is more than one page
+- [x] Convert to Word
+- [x] Make a scan searchable
+- [x] Add or remove a password you know
+- [x] Sign
+- [x] Permanently black out text
+
+## Documents
+
+- [x] Word to PDF or plain text
+- [x] PowerPoint to PDF, or a PNG of every slide
+- [x] Excel to PDF
+- [x] RTF and OpenDocument text to PDF, Word or plain text
+- [x] Markdown to PDF, Word or HTML
+- [x] Plain text to PDF or Word
+- [x] Web pages to PDF, Word or plain text
+- [x] Convert a mix of documents to PDF in one go
+- [x] Compress the pictures inside Word and PowerPoint files
+- [ ] File type: Pages, Numbers and Keynote *(idea)*
+
+## Data
+
+- [x] Excel to CSV or JSON
+- [x] CSV to JSON, Excel or PDF
+- [x] JSON to CSV or Excel
+- [x] Format JSON: tidy or compact
 
 ## Video
 
@@ -52,10 +73,10 @@
 
 ## Archives
 
-- [ ] Compress to ZIP *(idea)*
-- [ ] Extract *(idea)*
-- [ ] Look inside without extracting *(idea)*
-- [ ] ZIP with a password *(idea)*
+- [x] Zip
+- [x] Unzip
+- [x] Look inside without extracting
+- [x] Zip with a password, and open one you know the password to
 
 ## Any file or folder
 
@@ -63,10 +84,10 @@
 - [x] AirDrop
 - [x] Share: Messages, Mail and every other app in the macOS share sheet
 - [ ] Copy the file path *(idea)*
-- [ ] Rename many files at once *(idea)*
+- [x] Rename one file or many at once, with a preview
 - [ ] Move or copy to a favorite folder *(idea)*
 - [ ] Organize a folder by type or date *(idea)*
-- [ ] Find duplicates *(idea)*
+- [x] Find duplicates, review them, then move the extra copies to the Trash
 - [ ] Show what takes up space in a folder *(idea)*
 - [ ] Check a file's checksum *(idea)*
 

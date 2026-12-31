@@ -4,8 +4,9 @@ use gpui::{
     Context, Entity, HeadlessAppContext, Modifiers, MouseMoveEvent, PlatformInput, Render, Window,
     div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb, size,
 };
+use nori_core::context::DropContext;
 use nori_ui::{
-    items::{RingAction, default_items},
+    items::{RingAction, items_for, unlock_item},
     overlay::{CANVAS_RADIUS, INNER_RADIUS, OUTER_RADIUS},
     ring::RingView,
 };
@@ -34,7 +35,8 @@ fn main() {
     let side = px(CANVAS_RADIUS * 2.0);
     let window = cx
         .open_window(size(side, side), |_, cx| {
-            let ring = cx.new(|_| RingView::new(INNER_RADIUS, OUTER_RADIUS, default_items()));
+            let ring = cx
+                .new(|_| RingView::new(INNER_RADIUS, OUTER_RADIUS, items_for(DropContext::Image)));
             cx.new(|_| Backdrop(ring))
         })
         .unwrap();
@@ -135,6 +137,14 @@ fn main() {
         600,
     );
     capture(
+        "pdf-options",
+        |ring, cx| {
+            ring.show(items_for(DropContext::Pdf), "", cx);
+            ring.hold_options(RingAction::Convert, None, "4 pages", cx);
+        },
+        600,
+    );
+    capture(
         "working",
         |ring, cx| {
             ring.show(Vec::new(), "Converting", cx);
@@ -147,4 +157,46 @@ fn main() {
         |ring, cx| ring.celebrate("12 images, 148.2 MB → 112.4 MB", cx),
         420,
     );
+
+    for (name, context, (dx, dy)) in [
+        ("images", DropContext::Images, (92.0, 38.0)),
+        ("pdf", DropContext::Pdf, (-92.0, -38.0)),
+        ("locked-pdf", DropContext::Pdf, (-38.0, 92.0)),
+        ("pdfs", DropContext::Pdfs, (92.0, 38.0)),
+        ("word", DropContext::Word, (60.0, -80.0)),
+        ("tables", DropContext::Tables, (60.0, -80.0)),
+        ("json", DropContext::Json, (100.0, 20.0)),
+        ("zips", DropContext::Zips, (100.0, 10.0)),
+        ("files", DropContext::Files, (86.0, -50.0)),
+    ] {
+        let window = cx
+            .open_window(size(side, side), |_, cx| {
+                let ring = cx.new(|cx| {
+                    let mut ring = RingView::new(INNER_RADIUS, OUTER_RADIUS, items_for(context));
+                    if name == "locked-pdf" {
+                        ring.replace_item(unlock_item(), cx);
+                    }
+                    ring
+                });
+                cx.new(|_| Backdrop(ring))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(CANVAS_RADIUS + dx), px(CANVAS_RADIUS + dy)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ring-for-{name}.png")))
+            .unwrap();
+    }
 }

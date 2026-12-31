@@ -353,3 +353,40 @@ fn rotated_photos_lose_their_old_orientation_and_keep_location() {
     assert!(nested.is_none_or(|orientation| orientation == 1.0));
     assert!(properties.contains_key(unsafe { kCGImagePropertyGPSDictionary }));
 }
+
+#[test]
+fn stored_images_shrink_and_keep_their_channels() {
+    let size = PixelSize {
+        width: 600,
+        height: 300,
+    };
+    for channels in [1, 3] {
+        let bytes: Vec<_> = (0..600 * 300 * channels)
+            .map(|index| (index / channels % 600 / 3) as u8)
+            .collect();
+        let samples = StoredImage::Samples {
+            bytes: &bytes,
+            size,
+            channels,
+        };
+        let shrunk = shrink_stored_image(&samples, 200, 0.75).unwrap();
+        assert_eq!((shrunk.size.width, shrunk.size.height), (200, 100));
+        assert_eq!(shrunk.channels, channels);
+        let again = shrink_stored_image(&StoredImage::Jpeg(&shrunk.jpeg), 400, 0.75).unwrap();
+        assert_eq!(again.size, shrunk.size);
+        assert_eq!(again.channels, channels);
+    }
+    let short = StoredImage::Samples {
+        bytes: &[0; 10],
+        size,
+        channels: 3,
+    };
+    assert!(shrink_stored_image(&short, 200, 0.75).is_err());
+}
+
+#[test]
+fn turned_photos_are_not_upright() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    assert!(is_upright(&fixtures.join("ball.png")).unwrap());
+    assert!(!is_upright(&fixtures.join("ball-turned.jpg")).unwrap());
+}

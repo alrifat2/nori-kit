@@ -8,8 +8,8 @@ use std::{
 };
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, size};
-use nori_platform_macos::privacy::CleanImage;
-use nori_tools::images::privacy::load_privacy_source;
+use nori_platform_macos::{pdf::PdfFile, privacy::CleanImage};
+use nori_tools::privacy::load_privacy_source;
 
 use super::*;
 use crate::editor::{BUTTON_SIZE, TOOLBAR};
@@ -33,12 +33,13 @@ impl Harness {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = std::env::temp_dir().join(format!("nori-marks-{}-{id}", std::process::id()));
         fs::create_dir(&folder).unwrap();
-        let path = folder.join("a.png");
+        let extension = fixture.rsplit('.').next().unwrap();
+        let path = folder.join(format!("a.{extension}"));
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
         fs::copy(fixtures.join(fixture), &path).unwrap();
         let source = load_privacy_source(&[path]).unwrap();
-        let layout = EditorLayout::new(source.image.size(), size(1440.0, 900.0), 0.0);
         let request = PrivacyRequest(source);
+        let layout = EditorLayout::new(request.size(), size(1440.0, 900.0), 0.0);
         let (editor, cx) =
             cx.add_window_view(|window, cx| PrivacyEditor::new(request, layout, false, window, cx));
         let closed = Rc::new(Cell::new(false));
@@ -119,7 +120,7 @@ fn a_highlight_can_be_switched_saved_and_leaves_the_original(cx: &mut TestAppCon
     assert!(matches!(harness.areas(cx)[..], [PrivateArea::Details(_)]));
 
     let expected = harness.editor.read_with(cx, |editor, _| {
-        let image = &editor.source.image;
+        let image = editor.source.page(0).unwrap();
         image.preview(&editor.areas(), image.size()).unwrap()
     });
     cx.simulate_keystrokes("enter");
@@ -143,7 +144,7 @@ fn found_details_start_hidden_and_can_be_removed(cx: &mut TestAppContext) {
     assert!(found.len() >= 7, "{found:?}");
     for left in (0..found.len()).rev() {
         let place = harness.editor.read_with(cx, |editor, _| {
-            let mark = editor.board.shown_mark(0).unwrap();
+            let mark = editor.board().shown_mark(0).unwrap();
             let middle = (mark.x + mark.width / 2.0, mark.y + mark.height / 2.0);
             editor.layout.position(middle.0, middle.1)
         });
@@ -208,10 +209,10 @@ fn nothing_is_saved_until_every_check_is_done(cx: &mut TestAppContext) {
     };
     for (searching, checking, status) in [
         (true, vec![], "Looking for private details"),
-        (false, vec![marked], "Checking"),
+        (false, vec![(0, marked)], "Checking"),
     ] {
         harness.editor.update(cx, |editor, _| {
-            editor.searching = searching;
+            editor.searched = usize::from(!searching);
             editor.checking = checking;
         });
         assert_eq!(harness.status(cx), status);
@@ -219,4 +220,36 @@ fn nothing_is_saved_until_every_check_is_done(cx: &mut TestAppContext) {
         assert_eq!(harness.files(), 1);
         assert_eq!(harness.status(cx), status);
     }
+}
+
+#[gpui::test]
+fn every_page_of_a_pdf_is_searched_and_can_be_marked(cx: &mut TestAppContext) {
+    let (harness, cx) = Harness::open("agreement.pdf", cx);
+    harness.wait(PrivacyEditor::is_ready, cx);
+    harness.editor.update(cx, |editor, _| editor.searched = 2);
+    assert_eq!(harness.status(cx), "Looking at page 3 of 4");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(harness.files(), 1);
+    harness.editor.update(cx, |editor, _| editor.searched = 4);
+    assert!(harness.areas(cx).is_empty());
+    let found = harness.status(cx);
+    assert!(found.ends_with(" hidden in this PDF"), "{found}");
+
+    cx.simulate_keystrokes("left right right left");
+    harness.wait(PrivacyEditor::is_drawn, cx);
+    assert_eq!(harness.editor.read_with(cx, |editor, _| editor.page()), 1);
+    let on_second = harness.areas(cx).len();
+    assert!(found.starts_with(&on_second.to_string()));
+
+    cx.simulate_keystrokes("right right right");
+    harness.wait(|editor| editor.image().is_some(), cx);
+    harness.drag((0.1, 0.05), (0.5, 0.15), cx);
+    harness.wait(PrivacyEditor::is_ready, cx);
+    assert_eq!(harness.areas(cx).len(), 1);
+    cx.simulate_keystrokes("enter");
+    harness.wait(|editor| !matches!(editor.stage, Stage::Saving(_)), cx);
+    assert_eq!(harness.status(cx), "Saved, metadata removed");
+    let saved = PdfFile::open(&harness.folder.join("a private.pdf")).unwrap();
+    let kept: Vec<_> = (0..4).map(|page| saved.has_text(page).unwrap()).collect();
+    assert_eq!(kept, [true, false, false, false]);
 }

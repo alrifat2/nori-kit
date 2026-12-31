@@ -1,36 +1,44 @@
 use std::{
     cell::RefCell,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Context, DisplayId, Entity, EventEmitter, Render,
-    Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, DisplayId, Entity, EventEmitter, Pixels,
+    Render, Size, Subscription, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
     WindowOptions, point, prelude::*, px, size,
 };
 use nori_core::{
-    crop::PixelSize,
+    context::DropContext,
     drag::{DragAction, DragTracker},
     geometry::keep_inside,
     job::{Job, JobEvent},
-    tool::ToolError,
+    tool::{Plan, Tool, ToolError},
 };
 use nori_platform_macos::{
     backdrop::{RingBackdrop, reduce_motion, stay_visible},
     focus::{FrontmostApp, is_active},
     input::{self, CursorPosition},
+    kind::drop_context,
 };
 
 use crate::{
-    crop_editor::{CONTROLS, CropEditor, CropRequest},
+    crop_editor::{CONTROLS, CropEditor},
+    duplicates_editor::{DuplicatesEditor, duplicates_window},
     editor::{EditorClosed, EditorLayout},
-    items::default_items,
+    inside_editor::{InsideEditor, PasswordNeeded, inside_window},
+    items::items_for,
     motion::{self, CLOSING_TIME, OPENING_TIME, Pose},
-    privacy_editor::{PrivacyEditor, PrivacyRequest},
+    pages_editor::{PagesEditor, pages_layout},
+    password_editor::{PasswordEditor, password_window},
+    privacy_editor::PrivacyEditor,
+    rename_editor::{RenameEditor, rename_window},
     ring::{OPTIONS_MARGIN, RingEvent, RingView},
-    session::{Session, SessionClosed, SharingRequest, opens_window},
+    session::{Session, SessionClosed, WindowRequest, opens_window},
+    sign_editor::{SignEditor, sign_layout},
 };
 
 pub const INNER_RADIUS: f32 = 45.0;
@@ -51,7 +59,7 @@ struct OpenRing {
     center: CursorPosition,
     waiting_app: WaitingApp,
     _opening: Task<()>,
-    _events: [Subscription; 5],
+    _events: [Subscription; 3],
 }
 
 #[derive(Clone, Default)]
@@ -93,16 +101,25 @@ impl Overlay {
             ..Default::default()
         };
         let overlay = self.clone();
+        let dragged = input::dragged_files();
+        let context = if dragged.is_empty() {
+            DropContext::Image
+        } else {
+            drop_context(&dragged)
+        };
         cx.open_window(options, move |window, cx| {
             let backdrop = Rc::new(RingBackdrop::attach(window, OUTER_RADIUS * 2.0));
             let view = cx.new(|cx| {
-                let mut ring = RingView::new(INNER_RADIUS, OUTER_RADIUS, default_items());
+                let mut ring = RingView::new(INNER_RADIUS, OUTER_RADIUS, items_for(context));
                 if !reduce_motion() {
                     ring.pop_items(cx);
                 }
                 ring
             });
             let session = cx.new(|cx| Session::new(view.clone(), cx));
+            if context.is_pdf() {
+                session.update(cx, |session, cx| session.look_for_locks(dragged, cx));
+            }
             let previous_app = FrontmostApp::current().map(Rc::new);
             let waiting_app = WaitingApp::default();
             let drops = cx.subscribe(&view, {
@@ -119,36 +136,14 @@ impl Overlay {
                     }
                 }
             });
-            let crops = cx.subscribe(&session, {
+            let requests = cx.subscribe(&session, {
                 let waiting_app = waiting_app.clone();
-                move |_, request: &CropRequest, cx| {
-                    let (request, app) = (request.clone(), waiting_app.take());
-                    let layout = editor_layout(request.0.size, center, CONTROLS);
-                    let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
-                        CropEditor::new(request, layout, animates, window, cx)
-                    };
-                    cx.defer(move |cx| open_editor(layout, build, center, app, cx));
-                }
-            });
-            let markings = cx.subscribe(&session, {
-                let waiting_app = waiting_app.clone();
-                move |_, request: &PrivacyRequest, cx| {
-                    let (request, app) = (request.clone(), waiting_app.take());
-                    let layout = editor_layout(request.0.image.size(), center, 0.0);
-                    let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
-                        PrivacyEditor::new(request, layout, animates, window, cx)
-                    };
-                    cx.defer(move |cx| open_editor(layout, build, center, app, cx));
-                }
-            });
-            let sharing = cx.subscribe(&session, {
-                let waiting_app = waiting_app.clone();
-                move |_, request: &SharingRequest, cx| {
+                move |_, request: &WindowRequest, cx| {
                     let request = request.clone();
                     let app = waiting_app
                         .take()
                         .or_else(|| FrontmostApp::current().map(Rc::new));
-                    cx.defer(move |cx| open_sharing(request, app, cx));
+                    cx.defer(move |cx| open_request(request, center, app, cx));
                 }
             });
             let closing = cx.subscribe(&session, {
@@ -172,7 +167,7 @@ impl Overlay {
                 session,
                 center,
                 waiting_app,
-                _events: [drops, closing, crops, markings, sharing],
+                _events: [drops, closing, requests],
             });
             view
         })
@@ -284,13 +279,86 @@ fn animate(
     })
 }
 
-fn editor_layout(image: PixelSize, display: CursorPosition, controls: f32) -> EditorLayout {
+fn open_request(
+    request: WindowRequest,
+    display: CursorPosition,
+    previous_app: Option<Rc<FrontmostApp>>,
+    cx: &mut App,
+) {
     let screen = size(display.screen_width as f32, display.screen_height as f32);
-    EditorLayout::new(image, screen, controls)
+    match request {
+        WindowRequest::Crop(request) => {
+            let layout = EditorLayout::new(request.0.size, screen, CONTROLS);
+            let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                CropEditor::new(request, layout, animates, window, cx)
+            };
+            open_editor(layout.window, build, display, previous_app, cx);
+        }
+        WindowRequest::Privacy(request) => {
+            let layout = EditorLayout::new(request.size(), screen, 0.0);
+            let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                PrivacyEditor::new(request, layout, animates, window, cx)
+            };
+            open_editor(layout.window, build, display, previous_app, cx);
+        }
+        WindowRequest::Pages(source) => {
+            let layout = pages_layout(source.pages.len(), screen);
+            let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                PagesEditor::new(source, layout, animates, window, cx)
+            };
+            open_editor(layout.editor.window, build, display, previous_app, cx);
+        }
+        WindowRequest::Sign(source) => {
+            let layout = sign_layout(&source, screen);
+            let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                SignEditor::new(source, layout, animates, window, cx)
+            };
+            open_editor(layout.window, build, display, previous_app, cx);
+        }
+        WindowRequest::Password(source) => {
+            let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                PasswordEditor::new(source, animates, window, cx)
+            };
+            open_editor(password_window(), build, display, previous_app, cx);
+        }
+        WindowRequest::Rename(items) => {
+            let window_size = rename_window(items.len());
+            let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                RenameEditor::new(items, animates, window, cx)
+            };
+            open_editor(window_size, build, display, previous_app, cx);
+        }
+        WindowRequest::Duplicates(found) => {
+            let window_size = duplicates_window(found.count());
+            let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                DuplicatesEditor::new(found, animates, window, cx)
+            };
+            open_editor(window_size, build, display, previous_app, cx);
+        }
+        WindowRequest::Inside(inside) => {
+            let window_size = inside_window(&inside);
+            let app = previous_app.clone();
+            let build = move |animates, window: &mut Window, cx: &mut Context<_>| {
+                let handle = window.window_handle();
+                cx.subscribe_self(move |_, needed: &PasswordNeeded, cx| {
+                    let request = WindowRequest::Password(needed.0.clone());
+                    let app = app.clone();
+                    cx.defer(move |cx| {
+                        open_request(request, display, app, cx);
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    });
+                })
+                .detach();
+                InsideEditor::new(inside, animates, window, cx)
+            };
+            open_editor(window_size, build, display, previous_app, cx);
+        }
+        WindowRequest::Sharing { tool, plan } => open_sharing(tool, plan, previous_app, cx),
+    }
 }
 
 fn open_editor<Editor: Render + EventEmitter<EditorClosed>>(
-    layout: EditorLayout,
+    window_size: Size<Pixels>,
     build: impl FnOnce(bool, &mut Window, &mut Context<Editor>) -> Editor + 'static,
     display: CursorPosition,
     previous_app: Option<Rc<FrontmostApp>>,
@@ -298,11 +366,11 @@ fn open_editor<Editor: Render + EventEmitter<EditorClosed>>(
 ) {
     let screen = size(display.screen_width as f32, display.screen_height as f32);
     let origin = point(
-        (px(screen.width) - layout.window.width) / 2.0,
-        (px(screen.height) - layout.window.height) / 2.0,
+        (px(screen.width) - window_size.width) / 2.0,
+        (px(screen.height) - window_size.height) / 2.0,
     );
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, layout.window))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, window_size))),
         titlebar: None,
         focus: true,
         kind: WindowKind::PopUp,
@@ -340,9 +408,14 @@ fn open_editor<Editor: Render + EventEmitter<EditorClosed>>(
     .detach();
 }
 
-fn open_sharing(request: SharingRequest, previous_app: Option<Rc<FrontmostApp>>, cx: &mut App) {
+fn open_sharing(
+    tool: Arc<dyn Tool>,
+    plan: Plan,
+    previous_app: Option<Rc<FrontmostApp>>,
+    cx: &mut App,
+) {
     let (sender, mut events) = mpsc::unbounded();
-    let job = Job::start(request.tool, request.plan, move |event| {
+    let job = Job::start(tool, plan, move |event| {
         let _ = sender.unbounded_send(event);
     });
     if let Err(error) = job {

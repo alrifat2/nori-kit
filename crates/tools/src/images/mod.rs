@@ -6,18 +6,20 @@ use nori_platform_macos::image::{ImageInfo, has_transparency};
 use convert::ImageFormat;
 
 pub mod background;
+pub mod combine;
 pub mod compress;
 pub mod convert;
 pub mod crop;
+pub mod join;
 pub mod privacy;
 
-fn with_suffix(input: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(input: &Path, suffix: &str) -> PathBuf {
     let mut name = input.file_stem().unwrap_or_default().to_owned();
     name.push(format!(" {suffix}.tmp"));
     input.with_file_name(name)
 }
 
-fn format_of(info: &ImageInfo) -> Result<ImageFormat, ToolError> {
+pub(crate) fn format_of(info: &ImageInfo) -> Result<ImageFormat, ToolError> {
     ImageFormat::from_type_identifier(&info.type_identifier)
         .ok_or_else(|| ToolError::Failed("JPEG, HEIC, PNG or AVIF only".into()))
 }

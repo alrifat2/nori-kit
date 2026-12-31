@@ -14,8 +14,13 @@ objc2-foundation.workspace = true
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 objc2-image-io.workspace = true
+objc2-core-text.workspace = true
 objc2-core-video.workspace = true
+objc2-pdf-kit.workspace = true
+objc2-uniform-type-identifiers.workspace = true
 objc2-vision.workspace = true
+objc2-web-kit.workspace = true
+libc.workspace = true
 block2.workspace = true
 
 [lints.rust]

@@ -8,7 +8,7 @@ use gpui::{
     HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, WindowHandle, prelude::*, size,
 };
-use nori_tools::images::privacy::load_privacy_source;
+use nori_tools::privacy::load_privacy_source;
 use nori_ui::{
     editor::EditorLayout,
     privacy_editor::{PrivacyEditor, PrivacyRequest},
@@ -19,13 +19,13 @@ fn main() {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/private-details.png");
     let source = load_privacy_source(&[fixture]).unwrap();
-    let layout = EditorLayout::new(source.image.size(), size(1100.0, 800.0), 0.0);
+    let request = PrivacyRequest(source);
+    let layout = EditorLayout::new(request.size(), size(1100.0, 800.0), 0.0);
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    let request = PrivacyRequest(source);
     let window = cx
         .open_window(layout.window, |window, cx| {
             cx.new(|cx| PrivacyEditor::new(request, layout, false, window, cx))

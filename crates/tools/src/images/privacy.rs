@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use nori_core::{
     output::{OutputNames, StagedOutputs},
@@ -8,27 +8,6 @@ use nori_core::{
 use nori_platform_macos::{image::image_info, privacy::CleanImage};
 
 use super::{format_of, saved_extension, saved_format, with_suffix};
-
-#[derive(Clone)]
-pub struct PrivacySource {
-    pub path: PathBuf,
-    pub image: Arc<CleanImage>,
-}
-
-pub fn load_privacy_source(inputs: &[PathBuf]) -> Result<PrivacySource, ToolError> {
-    let path = match inputs {
-        [] => return Err(ToolError::NoInputs),
-        [path] => path,
-        _ => return Err(ToolError::Failed("One image only".into())),
-    };
-    let info = image_info(path).ok_or_else(|| ToolError::Unsupported(path.clone()))?;
-    format_of(&info)?;
-    let image = CleanImage::open(path).map_err(|error| ToolError::io(path, error))?;
-    Ok(PrivacySource {
-        path: path.clone(),
-        image: Arc::new(image),
-    })
-}
 
 #[derive(Debug, Default)]
 pub struct ProtectImage {

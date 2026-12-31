@@ -174,10 +174,8 @@ impl EventEmitter<RingEvent> for RingView {}
 
 impl RingView {
     pub fn new(inner_radius: f32, outer_radius: f32, items: Vec<RingItem>) -> Self {
-        let has_options = items.iter().any(|item| !item.options.is_empty());
-        let margin = if has_options { OPTIONS_MARGIN } else { 0.0 };
         Self {
-            center: outer_radius + margin,
+            center: outer_radius + OPTIONS_MARGIN,
             fan: None,
             closing_fans: Vec::new(),
             option: None,
@@ -204,6 +202,14 @@ impl RingView {
 
     pub fn items(&self) -> &[RingItem] {
         &self.items
+    }
+
+    pub fn replace_item(&mut self, item: RingItem, cx: &mut Context<Self>) {
+        let old = self.items.iter_mut().find(|old| old.action == item.action);
+        if let Some(old) = old {
+            *old = item;
+            cx.notify();
+        }
     }
 
     pub fn options(&self) -> &[RingItem] {

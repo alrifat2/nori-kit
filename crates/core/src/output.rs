@@ -16,11 +16,56 @@ pub struct OutputNames {
 
 impl OutputNames {
     pub fn beside(&mut self, input: &Path, extension: &str) -> PathBuf {
-        let path = candidates(&input.with_extension(extension))
+        self.free(&input.with_extension(extension), Kind::File)
+    }
+
+    pub fn folder(&mut self, wanted: &Path) -> PathBuf {
+        self.free(wanted, Kind::Folder)
+    }
+
+    fn free(&mut self, wanted: &Path, kind: Kind) -> PathBuf {
+        let path = candidates(wanted, kind)
             .find(|path| !self.taken.contains(&key(path)) && !occupied(path))
             .expect("candidate names are unlimited");
         self.taken.insert(key(&path));
         path
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    File,
+    Folder,
+}
+
+impl Kind {
+    fn create_new(self, path: &Path) -> io::Result<()> {
+        match self {
+            Self::File => OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map(drop),
+            Self::Folder => fs::create_dir(path),
+        }
+    }
+
+    fn remove(self, path: &Path) {
+        let _ = match self {
+            Self::File => fs::remove_file(path),
+            Self::Folder => fs::remove_dir_all(path),
+        };
+    }
+
+    fn name_parts(self, path: &Path) -> (OsString, Option<OsString>) {
+        let (stem, extension) = match self {
+            Self::File => (path.file_stem(), path.extension()),
+            Self::Folder => (path.file_name(), None),
+        };
+        (
+            stem.unwrap_or_default().to_owned(),
+            extension.map(OsString::from),
+        )
     }
 }
 
@@ -32,11 +77,12 @@ fn occupied(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
-fn candidates(path: &Path) -> impl Iterator<Item = PathBuf> {
-    let numbered = (2u64..).map(|number| {
-        let mut name = path.file_stem().unwrap_or_default().to_owned();
+fn candidates(path: &Path, kind: Kind) -> impl Iterator<Item = PathBuf> {
+    let (stem, extension) = kind.name_parts(path);
+    let numbered = (2u64..).map(move |number| {
+        let mut name = stem.clone();
         name.push(format!(" {number}"));
-        if let Some(extension) = path.extension() {
+        if let Some(extension) = &extension {
             name.push(".");
             name.push(extension);
         }
@@ -52,30 +98,40 @@ pub struct StagedOutputs(Vec<Staged>);
 struct Staged {
     temporary: PathBuf,
     destination: PathBuf,
+    kind: Kind,
 }
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.temporary);
+        self.kind.remove(&self.temporary);
     }
 }
 
 impl StagedOutputs {
     pub fn stage(&mut self, destination: &Path) -> Result<PathBuf, ToolError> {
+        self.stage_new(destination, Kind::File)
+    }
+
+    pub fn stage_folder(&mut self, destination: &Path) -> Result<PathBuf, ToolError> {
+        self.stage_new(destination, Kind::Folder)
+    }
+
+    fn stage_new(&mut self, destination: &Path, kind: Kind) -> Result<PathBuf, ToolError> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let mut name = OsString::from(format!(".nori-{}-{id}", std::process::id()));
-            if let Some(extension) = destination.extension() {
+            if let (_, Some(extension)) = kind.name_parts(destination) {
                 name.push(".");
                 name.push(extension);
             }
             let temporary = destination.with_file_name(name);
-            match create_new(&temporary) {
+            match kind.create_new(&temporary) {
                 Ok(()) => {
                     self.0.push(Staged {
                         temporary: temporary.clone(),
                         destination: destination.to_owned(),
+                        kind,
                     });
                     return Ok(temporary);
                 }
@@ -91,8 +147,8 @@ impl StagedOutputs {
             match publish_one(staged) {
                 Ok(path) => published.push(path),
                 Err(error) => {
-                    for path in &published {
-                        let _ = fs::remove_file(path);
+                    for (path, staged) in published.iter().zip(&self.0) {
+                        staged.kind.remove(path);
                     }
                     return Err(ToolError::io(&staged.destination, error));
                 }
@@ -103,13 +159,13 @@ impl StagedOutputs {
 }
 
 fn publish_one(staged: &Staged) -> io::Result<PathBuf> {
-    for path in candidates(&staged.destination) {
-        match create_new(&path) {
+    for path in candidates(&staged.destination, staged.kind) {
+        match staged.kind.create_new(&path) {
             Ok(()) => {
                 return match fs::rename(&staged.temporary, &path) {
                     Ok(()) => Ok(path),
                     Err(error) => {
-                        let _ = fs::remove_file(&path);
+                        staged.kind.remove(&path);
                         Err(error)
                     }
                 };
@@ -119,14 +175,6 @@ fn publish_one(staged: &Staged) -> io::Result<PathBuf> {
         }
     }
     unreachable!("candidate names are unlimited")
-}
-
-fn create_new(path: &Path) -> io::Result<()> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map(drop)
 }
 
 #[cfg(test)]

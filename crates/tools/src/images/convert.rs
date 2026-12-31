@@ -24,7 +24,7 @@ impl ImageFormat {
             .collect()
     }
 
-    pub(super) fn is_writable(self) -> bool {
+    pub(crate) fn is_writable(self) -> bool {
         self != Self::Avif || can_write(self.type_identifier())
     }
 
@@ -37,7 +37,7 @@ impl ImageFormat {
         }
     }
 
-    pub(super) fn extension(self) -> &'static str {
+    pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Heic => "heic",
             Self::Jpeg => "jpg",
@@ -52,7 +52,7 @@ impl ImageFormat {
             .find(|format| format.type_identifier() == identifier)
     }
 
-    pub(super) fn type_identifier(self) -> &'static str {
+    pub(crate) fn type_identifier(self) -> &'static str {
         match self {
             Self::Heic => "public.heic",
             Self::Jpeg => "public.jpeg",

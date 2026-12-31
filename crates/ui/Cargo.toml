@@ -21,6 +21,18 @@ harness = false
 name = "privacy_snapshot"
 harness = false
 
+[[test]]
+name = "pdf_snapshot"
+harness = false
+
+[[test]]
+name = "files_snapshot"
+harness = false
+
+[[test]]
+name = "document_print"
+harness = false
+
 [dependencies]
 nori-core.workspace = true
 nori-platform-macos.workspace = true

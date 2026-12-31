@@ -1,10 +1,15 @@
-use std::time::Duration;
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, CursorStyle, Div, FontWeight, Pixels, Point, SharedString,
-    Size, Stateful, div, ease_in_out, point, prelude::*, px, rgba, size, svg,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, CursorStyle, Div, FontWeight,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, SharedString, Size,
+    Stateful, Task, Window, canvas, div, ease_in_out, point, prelude::*, px, relative, rgba, size,
+    svg,
 };
-use nori_core::crop::PixelSize;
+use nori_core::{
+    crop::PixelSize,
+    tool::{CancelToken, Outcome, Tool, ToolError},
+};
 
 pub(crate) const PADDING: f32 = 20.0;
 pub(crate) const TOOLBAR: f32 = 48.0;
@@ -17,6 +22,12 @@ const FADE_TIME: Duration = Duration::from_millis(180);
 pub(crate) const SAVED_TIME: Duration = Duration::from_millis(600);
 
 pub struct EditorClosed;
+
+pub(crate) enum Stage {
+    Editing,
+    Saving(CancelToken),
+    Closing,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditorLayout {
@@ -103,11 +114,19 @@ pub(crate) fn toolbar(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
+                .pr_2()
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(cancel)
-                .child(status),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(relative(1.25))
+                        .child(status),
+                ),
         )
         .children(middle)
         .child(div().flex_1().flex().justify_end().child(save))
@@ -142,4 +161,96 @@ pub(crate) fn button(id: &'static str, icon: &'static [u8], enabled: bool) -> St
                 .hover(|style| style.bg(rgba(0xffffff40)))
         })
         .child(svg().data(icon).size(px(18.0)).text_color(color))
+}
+
+pub(crate) fn pager(
+    page: usize,
+    count: usize,
+    previous: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    next: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            button(
+                "previous-page",
+                include_bytes!("../assets/lucide/chevron-left.svg"),
+                page > 0,
+            )
+            .on_click(previous),
+        )
+        .child(format!("{} of {count}", page + 1))
+        .child(
+            button(
+                "next-page",
+                include_bytes!("../assets/lucide/chevron-right.svg"),
+                page + 1 < count,
+            )
+            .on_click(next),
+        )
+}
+
+pub(crate) fn follow_mouse<Editor: 'static>(
+    moved: fn(&mut Editor, &MouseMoveEvent, &mut Context<Editor>),
+    released: fn(&mut Editor, &mut Context<Editor>),
+    cx: &mut Context<Editor>,
+) -> impl IntoElement {
+    let view = cx.weak_entity();
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let moving = view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.bubble() {
+                    let _ = moving.update(cx, |editor, cx| moved(editor, event, cx));
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase.bubble() && event.button == MouseButton::Left {
+                    let _ = view.update(cx, released);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+pub(crate) fn picture(size: PixelSize, bytes: Vec<u8>) -> io::Result<Arc<RenderImage>> {
+    let pixels = image::RgbaImage::from_raw(size.width, size.height, bytes)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+}
+
+pub(crate) fn largest(pages: impl IntoIterator<Item = (f32, f32)>) -> PixelSize {
+    let (width, height) = pages
+        .into_iter()
+        .fold((1.0, 1.0), |most: (f32, f32), page| {
+            (most.0.max(page.0), most.1.max(page.1))
+        });
+    PixelSize {
+        width: width.ceil() as u32,
+        height: height.ceil() as u32,
+    }
+}
+
+pub(crate) fn run_tool(
+    tool: Arc<dyn Tool>,
+    paths: Vec<PathBuf>,
+    cancel: CancelToken,
+    cx: &App,
+) -> Task<Result<Outcome, ToolError>> {
+    cx.background_executor().spawn(async move {
+        let plan = tool.plan(&paths)?;
+        tool.run(&plan, &|_| {}, &cancel)
+    })
+}
+
+pub(crate) fn failure(error: &ToolError) -> SharedString {
+    match error {
+        ToolError::Failed(message) => message.clone().into(),
+        _ => "Couldn't save".into(),
+    }
 }

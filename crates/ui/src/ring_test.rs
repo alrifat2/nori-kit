@@ -3,7 +3,9 @@ use std::{cell::RefCell, rc::Rc};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
 use super::*;
-use crate::items::default_items;
+use nori_core::context::DropContext;
+
+use crate::items::items_for;
 
 fn open(cx: &mut TestAppContext) -> (gpui::Entity<RingView>, &mut VisualTestContext) {
     let items = ["Upper right", "Lower right", "Lower left", "Upper left"]
@@ -18,7 +20,7 @@ fn open(cx: &mut TestAppContext) -> (gpui::Entity<RingView>, &mut VisualTestCont
 }
 
 fn at(x: f32, y: f32) -> Point<Pixels> {
-    point(px(x), px(y))
+    point(px(OPTIONS_MARGIN + x), px(OPTIONS_MARGIN + y))
 }
 
 #[gpui::test]
@@ -103,13 +105,12 @@ fn clicks_pick_slices_or_the_hub_but_not_the_corners(cx: &mut TestAppContext) {
 }
 
 fn open_default(cx: &mut TestAppContext) -> (gpui::Entity<RingView>, &mut VisualTestContext) {
-    cx.add_window_view(|_, _| RingView::new(45.0, 144.0, default_items()))
+    cx.add_window_view(|_, _| RingView::new(45.0, 144.0, items_for(DropContext::Image)))
 }
 
 fn on_ring(angle: f32, distance: f32) -> Point<Pixels> {
     let (dx, dy) = offset_at(angle, distance);
-    let center = 144.0 + OPTIONS_MARGIN;
-    at(center + dx, center + dy)
+    at(144.0 + dx, 144.0 + dy)
 }
 
 const CONVERT: f32 = TAU / 16.0;
@@ -157,7 +158,7 @@ fn dropping_on_an_option_reports_its_action(cx: &mut TestAppContext) {
     let option = on_ring(CONVERT - 0.18, 180.0);
     cx.simulate_event(FileDropEvent::Pending { position: option });
     cx.simulate_event(FileDropEvent::Submit { position: option });
-    let expected = default_items()[0].options[1].action;
+    let expected = items_for(DropContext::Image)[0].options[1].action;
     assert_eq!(
         *drops.borrow(),
         [RingEvent::Dropped {
@@ -185,7 +186,7 @@ fn held_options_ignore_the_other_slices(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn switching_tools_shrinks_one_fan_while_the_next_grows(cx: &mut TestAppContext) {
-    let mut items = default_items();
+    let mut items = items_for(DropContext::Image);
     items[1].options = items[0].options.clone();
     let (view, cx) = cx.add_window_view(|_, _| RingView::new(45.0, 144.0, items));
     view.update(cx, |view, cx| view.pop_items(cx));

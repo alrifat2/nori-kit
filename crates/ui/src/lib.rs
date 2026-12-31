@@ -1,8 +1,17 @@
+pub mod calendar;
 pub mod crop_editor;
+pub mod duplicates_editor;
 pub mod editor;
+pub mod inside_editor;
 pub mod items;
 pub mod motion;
+mod name_list;
 pub mod overlay;
+pub mod pages_editor;
+pub mod password_editor;
 pub mod privacy_editor;
+pub mod rename_editor;
 pub mod ring;
 pub mod session;
+pub mod sign_editor;
+pub mod text_field;

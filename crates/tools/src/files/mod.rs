@@ -4,8 +4,13 @@ use nori_core::tool::{Outcome, Plan, PlannedFile, ToolError};
 use nori_platform_macos::sharing::Delivery;
 
 pub mod airdrop;
+pub mod duplicates;
+pub mod look_inside;
+pub mod rename;
 pub mod share;
 pub mod trash;
+pub mod unzip;
+pub mod zip;
 
 fn plan_items(inputs: &[PathBuf]) -> Result<Plan, ToolError> {
     if inputs.is_empty() {

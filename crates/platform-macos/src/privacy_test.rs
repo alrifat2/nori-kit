@@ -126,7 +126,11 @@ fn faces_are_blurred_in_a_leaning_oval() {
     }
     let context = screen_context(&mut bytes, 200, 200).unwrap();
     let image = CGBitmapContextCreateImage(Some(&context)).unwrap();
-    let image = CleanImage { image, size };
+    let image = CleanImage {
+        image,
+        size,
+        known: Vec::new(),
+    };
     image.save(&striped, PNG, &[]).unwrap();
     let oval = Oval {
         center: (100.0, 100.0),

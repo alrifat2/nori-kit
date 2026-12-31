@@ -20,22 +20,26 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
     CGBitmapContextCreateImage, CGBlendMode, CGColorSpace, CGColorSpaceModel, CGContext, CGImage,
-    CGInterpolationQuality, kCGColorSpaceDisplayP3, kCGColorSpaceSRGB,
+    CGInterpolationQuality, CGRectApplyAffineTransform, kCGColorSpaceDisplayP3, kCGColorSpaceSRGB,
 };
 use objc2_foundation::{
     NSArray, NSDataDetector, NSDictionary, NSError, NSMatchingOptions, NSRange, NSString,
     NSTextCheckingType,
 };
 use objc2_image_io::{CGImageDestination, kCGImageDestinationLossyCompressionQuality};
+use objc2_pdf_kit::PDFDisplayBox;
 use objc2_vision::{
     VNBarcodeObservation, VNDetectBarcodesRequest, VNDetectFaceRectanglesRequest,
     VNFaceObservation, VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedText,
     VNRecognizedTextObservation, VNRectangleObservation, VNRequest,
 };
 
-use crate::image::{
-    QUALITY, colored_context, encode_pixels, gray_image, is_opaque, open_image, rect,
-    screen_context, unpremultiply, upright_image,
+use crate::{
+    image::{
+        QUALITY, colored_context, encode_pixels, gray_image, is_opaque, open_image, rect,
+        screen_context, unpremultiply, upright_image,
+    },
+    pdf::PdfFile,
 };
 
 static READING: Mutex<()> = Mutex::new(());
@@ -46,6 +50,7 @@ const OVAL_SOLID: f64 = 0.85;
 pub struct CleanImage {
     image: CFRetained<CGImage>,
     size: PixelSize,
+    known: Vec<PrivateArea>,
 }
 
 impl CleanImage {
@@ -53,7 +58,19 @@ impl CleanImage {
         autoreleasepool(|_| {
             let source = open_image(path)?;
             let (image, size) = upright_image(&source)?;
-            Ok(Self { image, size })
+            Ok(Self {
+                image,
+                size,
+                known: Vec::new(),
+            })
+        })
+    }
+
+    pub fn page(file: &PdfFile, index: usize) -> io::Result<Self> {
+        autoreleasepool(|_| {
+            let (image, size) = file.render(index)?;
+            let known = private_page_text(file, index, size)?;
+            Ok(Self { image, size, known })
         })
     }
 
@@ -114,7 +131,7 @@ impl CleanImage {
 
     pub fn private_areas(&self) -> io::Result<Vec<PrivateArea>> {
         let detector = contact_detector()?;
-        let mut areas = Vec::new();
+        let mut areas = self.known.clone();
         for tile in tiles(self.size) {
             autoreleasepool(|_| {
                 let part = part_of(&self.image, tile)?;
@@ -131,12 +148,7 @@ impl CleanImage {
         areas: &[PrivateArea],
     ) -> io::Result<()> {
         autoreleasepool(|_| {
-            let colors = anonymous_colors(&self.image)?;
-            let opaque = is_opaque(&self.image);
-            let context = colored_context(&self.image, self.size, opaque, &colors)?;
-            self.draw_covered(&context, areas)?;
-            let image =
-                CGBitmapContextCreateImage(Some(&context)).ok_or(io::ErrorKind::OutOfMemory)?;
+            let image = self.covered(areas)?;
             let quality = CFNumber::new_f64(QUALITY);
             let options = CFDictionary::<CFString, CFType>::from_slices(
                 &[unsafe { kCGImageDestinationLossyCompressionQuality }],
@@ -147,6 +159,14 @@ impl CleanImage {
             let destination = unsafe { CGImageDestination::with_url(&url, &kind, 1, None) };
             encode_pixels(&image, destination, options.as_opaque())
         })
+    }
+
+    pub(crate) fn covered(&self, areas: &[PrivateArea]) -> io::Result<CFRetained<CGImage>> {
+        let colors = anonymous_colors(&self.image)?;
+        let opaque = is_opaque(&self.image);
+        let context = colored_context(&self.image, self.size, opaque, &colors)?;
+        self.draw_covered(&context, areas)?;
+        CGBitmapContextCreateImage(Some(&context)).ok_or_else(|| io::ErrorKind::OutOfMemory.into())
     }
 
     fn draw_covered(&self, context: &CGContext, areas: &[PrivateArea]) -> io::Result<()> {
@@ -277,6 +297,22 @@ fn contact_detector() -> io::Result<Retained<NSDataDetector>> {
     NSDataDetector::dataDetectorWithTypes_error(kinds.0).map_err(failed)
 }
 
+fn perform(image: &CGImage, requests: &[&VNRequest]) -> io::Result<()> {
+    let handler = unsafe {
+        VNImageRequestHandler::initWithCGImage_options(
+            VNImageRequestHandler::alloc(),
+            image,
+            &NSDictionary::new(),
+        )
+    };
+    let requests = NSArray::from_slice(requests);
+    let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
+    handler
+        .performRequests_error(&requests)
+        .or_else(|_| handler.performRequests_error(&requests))
+        .map_err(failed)
+}
+
 struct Observed {
     text: Option<Retained<NSArray<VNRecognizedTextObservation>>>,
     faces: Option<Retained<NSArray<VNFaceObservation>>>,
@@ -285,26 +321,11 @@ struct Observed {
 
 impl Observed {
     fn look(image: &CGImage) -> io::Result<Self> {
-        let handler = unsafe {
-            VNImageRequestHandler::initWithCGImage_options(
-                VNImageRequestHandler::alloc(),
-                image,
-                &NSDictionary::new(),
-            )
-        };
         let text = VNRecognizeTextRequest::new();
         text.setUsesLanguageCorrection(false);
         let faces = unsafe { VNDetectFaceRectanglesRequest::new() };
         let codes = unsafe { VNDetectBarcodesRequest::new() };
-        let requests: [&VNRequest; 3] = [&text, &faces, &codes];
-        let requests = NSArray::from_slice(&requests);
-        {
-            let _reading = READING.lock().unwrap_or_else(PoisonError::into_inner);
-            handler
-                .performRequests_error(&requests)
-                .or_else(|_| handler.performRequests_error(&requests))
-                .map_err(failed)?;
-        }
+        perform(image, &[&text, &faces, &codes])?;
         Ok(Self {
             text: text.results(),
             faces: unsafe { faces.results() },
@@ -348,6 +369,75 @@ impl Observed {
             .map(|code| found_box(unsafe { code.boundingBox() }))
             .collect()
     }
+}
+
+pub(crate) struct ReadWord {
+    pub text: String,
+    pub place: FoundBox,
+}
+
+pub(crate) fn read_words(image: &CGImage) -> io::Result<Vec<ReadWord>> {
+    let request = VNRecognizeTextRequest::new();
+    request.setUsesLanguageCorrection(true);
+    request.setAutomaticallyDetectsLanguage(true);
+    perform(image, &[&request])?;
+    let mut words = Vec::new();
+    for line in request.results().iter().flatten() {
+        let Some(read) = line.topCandidates(1).firstObject() else {
+            continue;
+        };
+        let string = read.string();
+        let ranges = word_ranges(&string.to_string());
+        let last = ranges.len().saturating_sub(1);
+        for (index, range) in ranges.into_iter().enumerate() {
+            let space = if index == last { "\n" } else { " " };
+            words.extend(box_of(&read, range).map(|place| ReadWord {
+                text: format!("{}{space}", string.substringWithRange(range)),
+                place,
+            }));
+        }
+    }
+    Ok(words)
+}
+
+fn private_page_text(
+    file: &PdfFile,
+    index: usize,
+    size: PixelSize,
+) -> io::Result<Vec<PrivateArea>> {
+    let detector = contact_detector()?;
+    let page = file.page(index)?;
+    let (width, height) = file.page_points(index)?;
+    let whole = PixelRect {
+        x: 0,
+        y: 0,
+        width: size.width,
+        height: size.height,
+    };
+    let to_shown = unsafe { page.transformForBox(PDFDisplayBox::CropBox) };
+    let mut areas = Vec::new();
+    let mut start = 0;
+    for line in file.text(index)?.split('\n') {
+        for range in private_ranges(&NSString::from_str(line), &detector) {
+            let range = NSRange::new(start + range.location, range.length);
+            let Some(found) = (unsafe { page.selectionForRange(range) }) else {
+                continue;
+            };
+            for part in unsafe { found.selectionsByLine() } {
+                let bounds = unsafe { part.boundsForPage(&page) };
+                let shown = CGRectApplyAffineTransform(bounds, to_shown);
+                let place = FoundBox {
+                    left: shown.origin.x / width,
+                    bottom: shown.origin.y / height,
+                    width: shown.size.width / width,
+                    height: shown.size.height / height,
+                };
+                areas.extend(PrivateArea::text(place, whole));
+            }
+        }
+        start += line.encode_utf16().count() + 1;
+    }
+    Ok(areas)
 }
 
 fn word_ranges(text: &str) -> Vec<NSRange> {

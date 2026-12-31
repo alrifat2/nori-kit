@@ -1,23 +1,28 @@
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use nori_core::{
     crop::{PixelRect, PixelSize, swaps_sides},
     crop_board::{CropEdit, Placement},
+    join::JoinDirection,
 };
 use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{
-    CFDictionary, CFMutableData, CFMutableDictionary, CFNumber, CFRetained, CFString, CFType,
-    CFURL, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
+    CFData, CFDictionary, CFMutableData, CFMutableDictionary, CFNumber, CFRetained, CFString,
+    CFType, CFURL, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColor, CGColorSpace, CGColorSpaceModel,
-    CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGInterpolationQuality,
-    kCGColorSpaceSRGB,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapInfo, CGColor,
+    CGColorRenderingIntent, CGColorSpace, CGColorSpaceModel, CGContext, CGDataProvider, CGImage,
+    CGImageAlphaInfo, CGImageByteOrderInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
 use objc2_image_io::{
     CGImageDestination, CGImageSource, kCGImageDestinationBackgroundColor,
     kCGImageDestinationLossyCompressionQuality, kCGImageDestinationPreserveGainMap,
-    kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    kCGImagePropertyJFIFDictionary, kCGImagePropertyJFIFIsProgressive, kCGImagePropertyOrientation,
+    kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
     kCGImageSourceThumbnailMaxPixelSize,
 };
@@ -26,6 +31,7 @@ pub(crate) const QUALITY: f64 = 0.9;
 const HEIC_TYPE: &str = "public.heic";
 pub(crate) const PNG_TYPE: &str = "public.png";
 const AVIF_TYPE: &str = "public.avif";
+const JPEG_TYPE: &str = "public.jpeg";
 const PDF_TYPE: &str = "com.adobe.pdf";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +113,10 @@ pub fn has_transparency(path: &Path) -> io::Result<bool> {
         drop(context);
         Ok(alpha.iter().any(|&value| value < u8::MAX))
     })
+}
+
+pub fn is_upright(path: &Path) -> io::Result<bool> {
+    autoreleasepool(|_| Ok(stored_layout(&*open_image(path)?)?.orientation == 1))
 }
 
 pub fn shown_size(path: &Path) -> io::Result<PixelSize> {
@@ -231,6 +241,203 @@ pub fn crop_image(
         let destination = unsafe { CGImageDestination::with_url(&url, &kind, 1, None) };
         encode_pixels(&cropped, destination, &properties)
     })
+}
+
+pub fn join_images(
+    inputs: &[PathBuf],
+    output: &Path,
+    type_identifier: &str,
+    direction: JoinDirection,
+) -> io::Result<()> {
+    let sizes = inputs
+        .iter()
+        .map(|input| shown_size(input))
+        .collect::<io::Result<Vec<_>>>()?;
+    let (size, places) = direction.place(&sizes);
+    autoreleasepool(|_| {
+        let mut context = None;
+        for (input, place) in inputs.iter().zip(places) {
+            autoreleasepool(|_| {
+                let (image, _) = upright_image(&*open_image(input)?)?;
+                let context = match &context {
+                    Some(context) => context,
+                    None => {
+                        context.insert(matching_context(&image, size, type_identifier != PNG_TYPE)?)
+                    }
+                };
+                CGContext::set_interpolation_quality(Some(context), CGInterpolationQuality::High);
+                let from_bottom = size.height - place.y - place.height;
+                let bounds = rect(
+                    place.x.into(),
+                    from_bottom.into(),
+                    place.width as usize,
+                    place.height as usize,
+                );
+                CGContext::draw_image(Some(context), bounds, Some(&image));
+                io::Result::Ok(())
+            })?;
+        }
+        let image = CGBitmapContextCreateImage(context.as_deref())
+            .ok_or_else(|| io::Error::other("the images cannot be joined"))?;
+        let url = CFURL::from_file_path(output).ok_or(io::ErrorKind::InvalidFilename)?;
+        let kind = CFString::from_str(type_identifier);
+        let destination = unsafe { CGImageDestination::with_url(&url, &kind, 1, None) };
+        encode_pixels(&image, destination, encoding_options(QUALITY).as_opaque())
+    })
+}
+
+pub enum StoredImage<'a> {
+    Jpeg(&'a [u8]),
+    Samples {
+        bytes: &'a [u8],
+        size: PixelSize,
+        channels: usize,
+    },
+}
+
+pub struct ShrunkImage {
+    pub jpeg: Vec<u8>,
+    pub size: PixelSize,
+    pub channels: usize,
+}
+
+pub fn shrink_stored_image(
+    stored: &StoredImage,
+    longest_side: u32,
+    quality: f64,
+) -> io::Result<ShrunkImage> {
+    autoreleasepool(|_| {
+        let image = stored_pixels(stored)?;
+        let space = CGImage::color_space(Some(&image));
+        let channels = match CGColorSpace::model(space.as_deref()) {
+            CGColorSpaceModel::Monochrome => 1,
+            CGColorSpaceModel::RGB => 3,
+            _ => return Err(io::Error::other("these colors cannot be shrunk")),
+        };
+        let (width, height) = pixel_sides(&image);
+        let scale = (f64::from(longest_side) / width.max(height) as f64).min(1.0);
+        let side = |length: usize| ((length as f64 * scale).round() as usize).max(1);
+        let (width, height) = (side(width), side(height));
+        let alpha = if channels == 1 {
+            CGImageAlphaInfo::None
+        } else {
+            CGImageAlphaInfo::NoneSkipLast
+        };
+        let context = unsafe {
+            CGBitmapContextCreate(
+                std::ptr::null_mut(),
+                width,
+                height,
+                8,
+                0,
+                space.as_deref(),
+                alpha.0,
+            )
+        }
+        .ok_or_else(|| io::Error::other("the image cannot be redrawn"))?;
+        CGContext::set_interpolation_quality(Some(&context), CGInterpolationQuality::High);
+        CGContext::draw_image(Some(&context), rect(0.0, 0.0, width, height), Some(&image));
+        let small = CGBitmapContextCreateImage(Some(&context)).ok_or(io::ErrorKind::OutOfMemory)?;
+        Ok(ShrunkImage {
+            jpeg: progressive_jpeg(&small, quality)?.to_vec(),
+            size: PixelSize {
+                width: width as u32,
+                height: height as u32,
+            },
+            channels,
+        })
+    })
+}
+
+fn stored_pixels(stored: &StoredImage) -> io::Result<CFRetained<CGImage>> {
+    let unreadable = || io::Error::other("the image cannot be read");
+    match *stored {
+        StoredImage::Jpeg(bytes) => {
+            let data = CFData::from_bytes(bytes);
+            let source = unsafe { CGImageSource::with_data(&data, None) }.ok_or_else(unreadable)?;
+            unsafe { source.image_at_index(0, None) }.ok_or_else(unreadable)
+        }
+        StoredImage::Samples {
+            bytes,
+            size,
+            channels,
+        } => {
+            let (width, height) = (size.width as usize, size.height as usize);
+            let space = match channels {
+                1 => CGColorSpace::new_device_gray(),
+                3 => CGColorSpace::new_device_rgb(),
+                _ => return Err(unreadable()),
+            };
+            if bytes.len() < width * height * channels {
+                return Err(unreadable());
+            }
+            let data = CFData::from_bytes(bytes);
+            let provider = CGDataProvider::with_cf_data(Some(&data));
+            unsafe {
+                CGImage::new(
+                    width,
+                    height,
+                    8,
+                    8 * channels,
+                    width * channels,
+                    space.as_deref(),
+                    CGBitmapInfo(CGImageAlphaInfo::None.0),
+                    provider.as_deref(),
+                    std::ptr::null(),
+                    true,
+                    CGColorRenderingIntent::RenderingIntentDefault,
+                )
+            }
+            .ok_or_else(unreadable)
+        }
+    }
+}
+
+fn progressive_jpeg(image: &CGImage, quality: f64) -> io::Result<CFRetained<CFMutableData>> {
+    let data = CFMutableData::new(None, 0).ok_or(io::ErrorKind::OutOfMemory)?;
+    let kind = CFString::from_static_str(JPEG_TYPE);
+    let destination = unsafe { CGImageDestination::with_data(&data, &kind, 1, None) };
+    let quality = CFNumber::new_f64(quality);
+    let options = unsafe {
+        let yes: &CFType = kCFBooleanTrue
+            .expect("CoreFoundation provides true")
+            .as_ref();
+        let layout = CFDictionary::<CFString, CFType>::from_slices(
+            &[kCGImagePropertyJFIFIsProgressive],
+            &[yes],
+        );
+        CFDictionary::<CFString, CFType>::from_slices(
+            &[
+                kCGImageDestinationLossyCompressionQuality,
+                kCGImagePropertyJFIFDictionary,
+            ],
+            &[quality.as_ref(), layout.as_ref()],
+        )
+    };
+    encode_pixels(image, destination, options.as_opaque())?;
+    Ok(data)
+}
+
+pub(crate) fn jpeg_data(image: &CGImage, quality: f64) -> io::Result<CFRetained<CFMutableData>> {
+    let data = CFMutableData::new(None, 0).ok_or(io::ErrorKind::OutOfMemory)?;
+    let kind = CFString::from_static_str(JPEG_TYPE);
+    let destination = unsafe { CGImageDestination::with_data(&data, &kind, 1, None) };
+    encode_pixels(image, destination, encoding_options(quality).as_opaque())?;
+    Ok(data)
+}
+
+pub(crate) fn jpeg_image(image: &CGImage) -> io::Result<CFRetained<CGImage>> {
+    let data = jpeg_data(image, QUALITY)?;
+    let provider = CGDataProvider::with_cf_data(Some(&data));
+    unsafe {
+        CGImage::with_jpeg_data_provider(
+            provider.as_deref(),
+            std::ptr::null(),
+            true,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+    .ok_or_else(|| io::Error::other("the image cannot be read"))
 }
 
 pub(crate) fn upright_image(

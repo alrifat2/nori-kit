@@ -53,3 +53,34 @@ fn failed_publish_removes_the_whole_batch() {
     assert!(matches!(outputs.publish(), Err(ToolError::Io { .. })));
     assert!(dir.names().is_empty());
 }
+
+#[test]
+fn folders_are_published_whole_beside_existing_ones() {
+    let dir = TestDir::new();
+    let wanted = dir.path().join("v1.2 Pages");
+    fs::create_dir(&wanted).unwrap();
+    fs::write(wanted.join("mine.txt"), "original").unwrap();
+    let second = dir.path().join("v1.2 Pages 2");
+    assert_eq!(OutputNames::default().folder(&wanted), second);
+
+    let mut outputs = StagedOutputs::default();
+    let temporary = outputs.stage_folder(&wanted).unwrap();
+    fs::write(temporary.join("page.txt"), "new").unwrap();
+    assert_eq!(outputs.publish().unwrap(), std::slice::from_ref(&second));
+
+    assert_eq!(fs::read_to_string(second.join("page.txt")).unwrap(), "new");
+    assert_eq!(fs::read_dir(&wanted).unwrap().count(), 1);
+    assert_eq!(dir.names(), ["v1.2 Pages", "v1.2 Pages 2"]);
+}
+
+#[test]
+fn unfinished_folders_are_removed_with_their_contents() {
+    let dir = TestDir::new();
+    let mut outputs = StagedOutputs::default();
+    let first = outputs.stage_folder(&dir.path().join("a")).unwrap();
+    fs::write(first.join("page.txt"), "new").unwrap();
+    let second = outputs.stage_folder(&dir.path().join("b")).unwrap();
+    fs::remove_dir(second).unwrap();
+    assert!(matches!(outputs.publish(), Err(ToolError::Io { .. })));
+    assert!(dir.names().is_empty());
+}
