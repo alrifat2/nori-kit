@@ -126,6 +126,28 @@ pub fn shown_size(path: &Path) -> io::Result<PixelSize> {
     })
 }
 
+pub fn file_tile(path: &Path, size: PixelSize) -> io::Result<Vec<u8>> {
+    tile(&*open_image(path)?, size)
+}
+
+pub fn data_tile(bytes: &[u8], size: PixelSize) -> io::Result<Vec<u8>> {
+    let data = CFData::from_bytes(bytes);
+    let source = unsafe { CGImageSource::with_data(&data, None) };
+    tile(&*source.ok_or(io::ErrorKind::InvalidData)?, size)
+}
+
+fn tile(source: &CGImageSource, size: PixelSize) -> io::Result<Vec<u8>> {
+    let shown = stored_layout(source)?.shown();
+    let (width, height) = (shown.width as f32, shown.height as f32);
+    let scale = (size.width as f32 / width).max(size.height as f32 / height);
+    let placement = Placement {
+        degrees: 0.0,
+        scale,
+        center: (size.width as f32 / 2.0, size.height as f32 / 2.0),
+    };
+    Preview::read(source, (width.max(height) * scale).ceil() as u32)?.draw(placement, size)
+}
+
 pub struct Preview {
     pixels: CFRetained<CGImage>,
     reduction: f32,
@@ -134,9 +156,12 @@ pub struct Preview {
 
 impl Preview {
     pub fn load(path: &Path, longest_side: u32) -> io::Result<Self> {
+        Self::read(&*open_image(path)?, longest_side)
+    }
+
+    fn read(source: &CGImageSource, longest_side: u32) -> io::Result<Self> {
         autoreleasepool(|_| {
-            let source = open_image(path)?;
-            let shown = stored_layout(&source)?.shown();
+            let shown = stored_layout(source)?.shown();
             let side = CFNumber::new_i64(longest_side.into());
             let options = unsafe {
                 let yes: &CFType = kCFBooleanTrue

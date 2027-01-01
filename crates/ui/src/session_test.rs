@@ -11,13 +11,15 @@ use gpui::{AppContext, TestAppContext};
 
 use nori_platform_macos::{image::convert_image, sharing::can_airdrop, trash::trash_folder};
 
-use nori_core::{context::DropContext, join::JoinDirection, json_text::JsonStyle};
+use nori_core::{
+    capture::CaptureKind, context::DropContext, join::JoinDirection, json_text::JsonStyle,
+};
 use nori_tools::{
     data::convert::TableFormat, images::convert::ImageFormat, pdf::password::PasswordTask,
 };
 
 use super::*;
-use crate::items::{items_for, unlock_item};
+use crate::items::{items_for, unlock_item, utility_items};
 
 struct Folder(PathBuf);
 
@@ -110,6 +112,7 @@ impl Harness {
             WindowRequest::Duplicates(found) => ("duplicates", found.sets[0].kept.clone()),
             WindowRequest::Inside(inside) => ("inside", inside.zips[0].path.clone()),
             WindowRequest::Sharing { plan, .. } => ("sharing", plan.files[0].input.clone()),
+            WindowRequest::Utility(_) => ("utility", PathBuf::new()),
         });
         request.collect()
     }
@@ -721,4 +724,34 @@ fn renaming_and_duplicates_ask_for_their_windows(cx: &mut TestAppContext) {
     harness.drop_on(RingAction::Duplicates, folder.0.clone(), cx);
     harness.wait_while_busy(cx);
     assert_eq!(harness.requested(), [("duplicates", notes)]);
+}
+
+#[gpui::test]
+fn the_utility_ring_starts_a_tool_and_ignores_files(cx: &mut TestAppContext) {
+    let ring = cx.new(|_| RingView::new(45.0, 144.0, utility_items()));
+    let session = cx.new(|cx| Session::for_utilities(ring.clone(), cx));
+    let started = Rc::new(RefCell::new(Vec::new()));
+    let _requests = cx.update(|cx| {
+        let started = started.clone();
+        cx.subscribe(&session, move |_, request: &WindowRequest, _| {
+            if let WindowRequest::Utility(action) = request {
+                started.borrow_mut().push(*action);
+            }
+        })
+    });
+    session.read_with(cx, |session, _| {
+        assert!(session.is_launching() && session.closes_on_outside_click());
+    });
+    let screen = UtilityAction::Screenshot(CaptureKind::Screen);
+    let dropped = RingEvent::Dropped {
+        action: RingAction::Utility(screen),
+        paths: vec![PathBuf::from("/a.png")],
+    };
+    let picked = RingEvent::Picked(RingAction::Utility(screen));
+    for event in [dropped, picked.clone(), picked] {
+        ring.update(cx, |_, cx| cx.emit(event));
+        cx.run_until_parked();
+    }
+    assert_eq!(*started.borrow(), [screen]);
+    assert!(!session.read_with(cx, |session, _| session.is_launching()));
 }

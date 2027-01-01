@@ -1,6 +1,20 @@
 use gpui::SharedString;
-use nori_core::{context::DropContext, join::JoinDirection, json_text::JsonStyle};
+use nori_core::{
+    capture::CaptureKind, context::DropContext, join::JoinDirection, json_text::JsonStyle,
+};
 use nori_tools::{data::convert::TableFormat, images::convert::ImageFormat};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UtilityAction {
+    Screenshot(CaptureKind),
+    Record(CaptureKind),
+    Clipboard,
+    Color,
+    CleanKeyboard,
+    CleanScreen,
+    Wifi,
+    ScanCode,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingAction {
@@ -37,6 +51,7 @@ pub enum RingAction {
     Duplicates,
     CombineToPdf,
     Join(JoinDirection),
+    Utility(UtilityAction),
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +211,76 @@ pub fn items_for(context: DropContext) -> Vec<RingItem> {
         DropContext::File => with_file_tools(Vec::new()),
         DropContext::Folders | DropContext::Files => with_file_tools(vec![duplicates]),
     }
+}
+
+pub fn utility_items() -> Vec<RingItem> {
+    let captures = |action: fn(CaptureKind) -> UtilityAction| {
+        vec![
+            item!(
+                "Area",
+                "lucide/square-dashed",
+                RingAction::Utility(action(CaptureKind::Area))
+            ),
+            item!(
+                "Window",
+                "lucide/app-window",
+                RingAction::Utility(action(CaptureKind::Window))
+            ),
+            item!(
+                "Screen",
+                "lucide/monitor",
+                RingAction::Utility(action(CaptureKind::Screen))
+            ),
+        ]
+    };
+    vec![
+        RingItem {
+            options: captures(UtilityAction::Screenshot),
+            ..item!(
+                "Screenshot",
+                "lucide/camera",
+                RingAction::Utility(UtilityAction::Screenshot(CaptureKind::Area))
+            )
+        },
+        RingItem {
+            options: captures(UtilityAction::Record),
+            ..item!(
+                "Screen Record",
+                "lucide/video",
+                RingAction::Utility(UtilityAction::Record(CaptureKind::Area))
+            )
+        },
+        item!(
+            "Clipboard History",
+            "lucide/clipboard-list",
+            RingAction::Utility(UtilityAction::Clipboard)
+        ),
+        item!(
+            "Color Picker",
+            "lucide/pipette",
+            RingAction::Utility(UtilityAction::Color)
+        ),
+        item!(
+            "Clean Keyboard",
+            "lucide/keyboard",
+            RingAction::Utility(UtilityAction::CleanKeyboard)
+        ),
+        item!(
+            "Clean Screen",
+            "lucide/monitor",
+            RingAction::Utility(UtilityAction::CleanScreen)
+        ),
+        item!(
+            "Wi-Fi",
+            "lucide/wifi",
+            RingAction::Utility(UtilityAction::Wifi)
+        ),
+        item!(
+            "Scan QR",
+            "lucide/scan-qr-code",
+            RingAction::Utility(UtilityAction::ScanCode)
+        ),
+    ]
 }
 
 pub fn unlock_item() -> RingItem {

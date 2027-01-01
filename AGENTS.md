@@ -19,7 +19,7 @@ This is an original implementation. Do not copy the name, icons, copy or assets 
 - `crates/core`: Tool trait, registry, ring/config model, UTI/context matching, job engine, polar geometry. Pure Rust, no UI, no OS calls. Most tests live here.
 - `crates/platform-macos`: The only place with `unsafe`/`objc2-*`: input and drag detection, focus, window backdrop, permissions, Apple-framework wrappers.
 - `crates/ui`: GPUI application, radial menu, shelf, settings, overlays and reusable UI components. Keep business logic out.
-- `crates/tools`: All tool implementations, with one folder per group inside `src`, e.g. `src/images/convert.rs`. Groups: images, video, audio, pdf, documents, data, files, starter. Add a group's folder with its first tool.
+- `crates/tools`: All tool implementations, with one folder per group inside `src`, e.g. `src/images/convert.rs`. Groups: images, video, audio, pdf, documents, data, files, utility, starter. Add a group's folder with its first tool.
 
 ### Dependency boundaries
 

@@ -2,17 +2,19 @@ use std::process::ExitCode;
 
 use gpui::{ActivationPolicy, QuitMode};
 use nori_platform_macos::privacy::prepare_text_reading;
-use nori_ui::overlay::Overlay;
+use nori_ui::overlay::{Overlay, RingKind};
 
-const USAGE: &str = "Usage: nori [--show]
+const USAGE: &str = "Usage: nori [--show | --utility]
 
-  --show  Open the ring at the cursor right away, without a drag";
+  --show     Open the file ring at the cursor right away, without a drag
+  --utility  Open the Utility ring at the cursor right away";
 
 fn main() -> ExitCode {
-    let mut show = false;
+    let mut show = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
-            "--show" => show = true,
+            "--show" => show = Some(RingKind::Files),
+            "--utility" => show = Some(RingKind::Utilities),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -36,10 +38,10 @@ fn main() -> ExitCode {
                 })
                 .detach();
             let overlay = Overlay::default();
-            if show {
-                overlay.open(cx);
+            if let Some(kind) = show {
+                overlay.open(kind, cx);
             }
-            overlay.follow_drags(cx);
+            overlay.follow_input(cx);
         });
     ExitCode::SUCCESS
 }

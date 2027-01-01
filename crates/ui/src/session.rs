@@ -50,7 +50,7 @@ use nori_tools::{
 
 use crate::{
     crop_editor::CropRequest,
-    items::{RingAction, RingItem, unlock_item},
+    items::{RingAction, RingItem, UtilityAction, unlock_item},
     motion::CELEBRATION_TIME,
     password_editor::PasswordRequest,
     privacy_editor::PrivacyRequest,
@@ -61,6 +61,7 @@ const MESSAGE_TIME: Duration = Duration::from_millis(1500);
 
 enum Stage {
     Picking,
+    Launching,
     Planning,
     Choosing(Vec<Choice>),
     Running(Job),
@@ -89,6 +90,7 @@ pub enum WindowRequest {
     Duplicates(Duplicates),
     Inside(Inside),
     Sharing { tool: Arc<dyn Tool>, plan: Plan },
+    Utility(UtilityAction),
 }
 
 impl Ready {
@@ -150,7 +152,8 @@ fn tool_for(action: RingAction, paths: &[PathBuf]) -> Option<Arc<dyn Tool>> {
         | RingAction::Rename
         | RingAction::Duplicates
         | RingAction::LookInside
-        | RingAction::More => return None,
+        | RingAction::More
+        | RingAction::Utility(_) => return None,
     })
 }
 
@@ -241,6 +244,13 @@ impl Session {
         }
     }
 
+    pub fn for_utilities(ring: Entity<RingView>, cx: &mut Context<Self>) -> Self {
+        Self {
+            stage: Stage::Launching,
+            ..Self::new(ring, cx)
+        }
+    }
+
     pub fn look_for_locks(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let looking = cx
             .background_executor()
@@ -256,6 +266,10 @@ impl Session {
 
     pub fn is_picking(&self) -> bool {
         matches!(self.stage, Stage::Picking)
+    }
+
+    pub fn is_launching(&self) -> bool {
+        matches!(self.stage, Stage::Launching)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -280,6 +294,13 @@ impl Session {
     fn picked(&mut self, action: RingAction, cx: &mut Context<Self>) {
         match &self.stage {
             Stage::Picking => self.set_status("Drop a file", cx),
+            Stage::Launching => {
+                if let RingAction::Utility(action) = action {
+                    self.stage = Stage::Closing;
+                    cx.emit(WindowRequest::Utility(action));
+                    cx.emit(SessionClosed);
+                }
+            }
             Stage::Choosing(choices) => {
                 let choice = choices.iter().find(|choice| choice.item.action == action);
                 if let Some(ready) = choice.map(|choice| choice.ready.clone()) {

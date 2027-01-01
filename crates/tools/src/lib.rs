@@ -8,6 +8,7 @@ pub mod pdf;
 pub mod privacy;
 mod scratch;
 mod text_file;
+pub mod utility;
 
 #[cfg(test)]
 mod test_folder;

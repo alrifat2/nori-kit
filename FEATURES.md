@@ -3,7 +3,7 @@
 ## Opening Nori
 
 - [x] `⌥` while dragging files: opens the file ring at the cursor
-- [ ] `⌥⌘` with nothing selected: opens the Utility ring
+- [x] `⌥⌘` with nothing selected: opens the Utility ring
 - [x] Show different tools depending on the file type being dragged
 
 ## Images
@@ -97,22 +97,23 @@ Opens with `⌥⌘`. No file needed.
 
 ### Planned
 
-- [ ] Clipboard History: search and paste earlier copies, and never save passwords or anything marked private
-- [ ] Clean Keyboard: lock the keys while you wipe them, with a clear way to unlock
-- [ ] Clean Screen: go fully black to wipe the display
-- [ ] Screenshot: an area, a window or the whole screen
+- [x] Clipboard History: search, filter by kind and paste earlier copies, and never save passwords or anything marked private
+- [x] Clean Keyboard: lock the keys while you wipe them, with a clear way to unlock
+- [x] Clean Screen: go fully black to wipe the display
+- [x] Screenshot: an area, a window or the whole screen, saved and copied
 - [ ] Uninstall Apps: find an app's related files and folders, show the full list to review, then move them to the Trash
 
 ### Screen
 
 - [ ] Copy Text from anywhere on screen *(idea)*
-- [ ] Screen recording *(idea)*
-- [ ] Color picker *(idea)*
+- [x] Screen recording: an area, a window or the whole screen
+- [x] Color picker: copies the hex code
 - [ ] Measure pixels on screen *(idea)*
-- [ ] Scan a QR code on screen *(idea)*
+- [x] Scan a QR code on screen
 
 ### Mac
 
+- [x] Wi-Fi: see the name and password of the network you're on, with a QR code to join
 - [ ] Keep Awake, with a timer *(idea)*
 - [ ] Hide desktop icons *(idea)*
 - [ ] Switch between dark and light mode *(idea)*

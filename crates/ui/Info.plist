@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.alrifat2.nori-kit</string>
+	<key>CFBundleName</key>
+	<string>Nori</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSLocationUsageDescription</key>
+	<string>macOS only shares the name of your Wi-Fi network with apps that may use your location. Nori never uses or stores the location itself.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>macOS only shares the name of your Wi-Fi network with apps that may use your location. Nori never uses or stores the location itself.</string>
+</dict>
+</plist>

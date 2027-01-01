@@ -26,6 +26,7 @@ const ARC_STEPS: usize = 64;
 const ICON_SIZE: f32 = 22.0;
 const HUB_GAP: f32 = 4.0;
 const GLYPH_WIDTH: f32 = 60.0;
+const LONGEST_HUB_LINE: usize = 11;
 const RIM_INSET: f32 = 3.0;
 const SPINNER_LENGTH: f32 = 0.18;
 const CHECK_SIZE: f32 = 26.0;
@@ -737,7 +738,12 @@ impl Render for RingView {
             .line_height(relative(1.25))
             .font_weight(FontWeight::SEMIBOLD)
             .children(self.checkmark(scale))
-            .children(hub_label.map(|label| div().whitespace_nowrap().child(label)))
+            .children(hub_label.map(|label| {
+                let fits = label.chars().count() <= LONGEST_HUB_LINE;
+                div()
+                    .when(fits, |line| line.whitespace_nowrap())
+                    .child(label)
+            }))
             .children(self.status.clone().map(|status| {
                 div()
                     .text_size(px(11.0 * scale))

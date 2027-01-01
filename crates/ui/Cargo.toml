@@ -30,6 +30,10 @@ name = "files_snapshot"
 harness = false
 
 [[test]]
+name = "utility_snapshot"
+harness = false
+
+[[test]]
 name = "document_print"
 harness = false
 

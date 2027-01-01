@@ -1,10 +1,10 @@
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, CursorStyle, Div, FontWeight,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, SharedString, Size,
-    Stateful, Task, Window, canvas, div, ease_in_out, point, prelude::*, px, relative, rgba, size,
-    svg,
+    Animation, AnimationExt, AnyElement, App, BoxShadow, ClickEvent, Context, CursorStyle, Div,
+    FontWeight, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage,
+    SharedString, Size, Stateful, Task, Window, canvas, div, ease_in_out, point, prelude::*, px,
+    relative, rgba, size, svg,
 };
 use nori_core::{
     crop::PixelSize,
@@ -18,9 +18,11 @@ const SMALLEST_HEIGHT: f32 = 260.0;
 const SCREEN_SHARE: f32 = 0.7;
 const LONGEST_SMALL_IMAGE: f32 = 320.0;
 pub(crate) const BUTTON_SIZE: f32 = 32.0;
+pub(crate) const SHADOW_ROOM: f32 = 24.0;
 const FADE_TIME: Duration = Duration::from_millis(180);
 pub(crate) const SAVED_TIME: Duration = Duration::from_millis(600);
 
+#[derive(Clone)]
 pub struct EditorClosed;
 
 pub(crate) enum Stage {
@@ -78,6 +80,23 @@ pub(crate) fn panel(id: &'static str) -> Stateful<Div> {
         .bg(rgba(0x1c1c1ef7))
         .border_1()
         .border_color(rgba(0xffffff33))
+}
+
+pub(crate) fn floating(id: &'static str, radius: f32) -> Stateful<Div> {
+    let shadow = BoxShadow::new(px(0.0), px(6.0), rgba(0x00000066).into()).blur_radius(px(18.0));
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_3()
+        .rounded(px(radius))
+        .bg(rgba(0x1c1c1ef7))
+        .border_1()
+        .border_color(rgba(0xffffff26))
+        .shadow(vec![shadow])
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgba(0xffffffe6))
 }
 
 pub(crate) fn faded_in(panel: Stateful<Div>, animates: bool) -> AnyElement {
@@ -161,6 +180,25 @@ pub(crate) fn button(id: &'static str, icon: &'static [u8], enabled: bool) -> St
                 .hover(|style| style.bg(rgba(0xffffff40)))
         })
         .child(svg().data(icon).size(px(18.0)).text_color(color))
+}
+
+pub(crate) fn text_button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(28.0))
+        .px(px(12.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .rounded(px(14.0))
+        .bg(rgba(0xffffff1a))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(rgba(0xffffff40)))
+        .text_size(px(12.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgba(0xffffffe6))
+        .whitespace_nowrap()
+        .child(label.into())
 }
 
 pub(crate) fn pager(

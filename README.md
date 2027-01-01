@@ -21,7 +21,7 @@ Everything runs on your Mac. No uploads, accounts or tracking, and your original
 - **Any file:** zip with or without a password, unzip, look inside a zip, rename many at once and find duplicates
 - **Videos:** coming soon
 - **Apps:** uninstall an app along with its leftover files
-- **Utility:** clipboard history, screenshots and keyboard cleaning, opened with `⌥⌘` *(coming soon)*
+- **Utility:** tap `⌥⌘` for screenshots, screen recording, clipboard history, a color picker, keyboard and screen cleaning, a QR code for your Wi-Fi and a scanner for QR codes on screen
 
 ... *and many more planned in [FEATURES.md](./FEATURES.md)*
 

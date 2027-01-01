@@ -15,6 +15,7 @@ use nori_core::{
     context::DropContext,
     drag::{DragAction, DragTracker},
     geometry::keep_inside,
+    hotkey::ChordTracker,
     job::{Job, JobEvent},
     tool::{Plan, Tool, ToolError},
 };
@@ -22,6 +23,7 @@ use nori_platform_macos::{
     backdrop::{RingBackdrop, reduce_motion, stay_visible},
     focus::{FrontmostApp, is_active},
     input::{self, CursorPosition},
+    keyboard::{key_presses, modifier_sample},
     kind::drop_context,
 };
 
@@ -30,7 +32,7 @@ use crate::{
     duplicates_editor::{DuplicatesEditor, duplicates_window},
     editor::{EditorClosed, EditorLayout},
     inside_editor::{InsideEditor, PasswordNeeded, inside_window},
-    items::items_for,
+    items::{items_for, utility_items},
     motion::{self, CLOSING_TIME, OPENING_TIME, Pose},
     pages_editor::{PagesEditor, pages_layout},
     password_editor::{PasswordEditor, password_window},
@@ -39,6 +41,7 @@ use crate::{
     ring::{OPTIONS_MARGIN, RingEvent, RingView},
     session::{Session, SessionClosed, WindowRequest, opens_window},
     sign_editor::{SignEditor, sign_layout},
+    utility,
 };
 
 pub const INNER_RADIUS: f32 = 45.0;
@@ -51,7 +54,14 @@ const REFOCUS_DELAY: Duration = Duration::from_millis(150);
 
 type WaitingApp = Rc<RefCell<Option<Rc<FrontmostApp>>>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingKind {
+    Files,
+    Utilities,
+}
+
 struct OpenRing {
+    key_presses: u32,
     window: AnyWindowHandle,
     view: Entity<RingView>,
     backdrop: Rc<Option<RingBackdrop>>,
@@ -66,7 +76,7 @@ struct OpenRing {
 pub struct Overlay(Rc<RefCell<Option<OpenRing>>>);
 
 impl Overlay {
-    pub fn open(&self, cx: &mut App) {
+    pub fn open(&self, kind: RingKind, cx: &mut App) {
         if self.session_is(Session::is_busy, cx) {
             return;
         }
@@ -101,7 +111,10 @@ impl Overlay {
             ..Default::default()
         };
         let overlay = self.clone();
-        let dragged = input::dragged_files();
+        let dragged = match kind {
+            RingKind::Files => input::dragged_files(),
+            RingKind::Utilities => Vec::new(),
+        };
         let context = if dragged.is_empty() {
             DropContext::Image
         } else {
@@ -110,13 +123,20 @@ impl Overlay {
         cx.open_window(options, move |window, cx| {
             let backdrop = Rc::new(RingBackdrop::attach(window, OUTER_RADIUS * 2.0));
             let view = cx.new(|cx| {
-                let mut ring = RingView::new(INNER_RADIUS, OUTER_RADIUS, items_for(context));
+                let items = match kind {
+                    RingKind::Files => items_for(context),
+                    RingKind::Utilities => utility_items(),
+                };
+                let mut ring = RingView::new(INNER_RADIUS, OUTER_RADIUS, items);
                 if !reduce_motion() {
                     ring.pop_items(cx);
                 }
                 ring
             });
-            let session = cx.new(|cx| Session::new(view.clone(), cx));
+            let session = cx.new(|cx| match kind {
+                RingKind::Files => Session::new(view.clone(), cx),
+                RingKind::Utilities => Session::for_utilities(view.clone(), cx),
+            });
             if context.is_pdf() {
                 session.update(cx, |session, cx| session.look_for_locks(dragged, cx));
             }
@@ -154,6 +174,7 @@ impl Overlay {
                 }
             });
             *overlay.0.borrow_mut() = Some(OpenRing {
+                key_presses: key_presses(),
                 window: window.window_handle(),
                 view: view.clone(),
                 _opening: animate(
@@ -197,17 +218,46 @@ impl Overlay {
         .detach();
     }
 
-    pub fn follow_drags(self, cx: &mut App) {
+    fn toggle_utilities(&self, cx: &mut App) {
+        if self.session_is(Session::is_launching, cx) {
+            self.close(cx);
+        } else if !utility::is_covering_the_screen(cx) {
+            self.open(RingKind::Utilities, cx);
+        }
+    }
+
+    fn close_on_typing(&self, cx: &mut App) {
+        let ring = self.0.borrow();
+        let has_typed = ring.as_ref().is_some_and(|ring| {
+            ring.session.read(cx).is_launching() && ring.key_presses != key_presses()
+        });
+        drop(ring);
+        if has_typed {
+            self.close(cx);
+        }
+    }
+
+    pub fn follow_input(self, cx: &mut App) {
+        utility::watch_clipboard(cx);
         cx.spawn(async move |cx: &mut AsyncApp| {
             let mut tracker = DragTracker::default();
+            let mut chord = ChordTracker::default();
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
+                let was_tapped = chord.update(modifier_sample());
+                cx.update(|cx| {
+                    if was_tapped {
+                        self.toggle_utilities(cx);
+                    } else {
+                        self.close_on_typing(cx);
+                    }
+                });
                 let sample = input::drag_sample();
                 if sample.button_down {
                     cx.update(|cx| self.close_on_outside_click(cx));
                 }
                 match tracker.update(sample, input::drag_has_files) {
-                    Some(DragAction::Open) => cx.update(|cx| self.open(cx)),
+                    Some(DragAction::Open) => cx.update(|cx| self.open(RingKind::Files, cx)),
                     Some(DragAction::Release) => {
                         cx.background_executor().timer(CLOSE_DELAY).await;
                         cx.update(|cx| {
@@ -354,10 +404,11 @@ fn open_request(
             open_editor(window_size, build, display, previous_app, cx);
         }
         WindowRequest::Sharing { tool, plan } => open_sharing(tool, plan, previous_app, cx),
+        WindowRequest::Utility(action) => utility::start(action, display, previous_app, cx),
     }
 }
 
-fn open_editor<Editor: Render + EventEmitter<EditorClosed>>(
+pub(crate) fn open_editor<Editor: Render + EventEmitter<EditorClosed>>(
     window_size: Size<Pixels>,
     build: impl FnOnce(bool, &mut Window, &mut Context<Editor>) -> Editor + 'static,
     display: CursorPosition,
@@ -436,7 +487,7 @@ fn open_sharing(
     .detach();
 }
 
-fn refocus(app: Rc<FrontmostApp>, cx: &mut App) {
+pub(crate) fn refocus(app: Rc<FrontmostApp>, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         cx.background_executor().timer(REFOCUS_DELAY).await;
         app.activate();

@@ -15,6 +15,8 @@ pub struct TextField {
     label: SharedString,
     text: String,
     composing: String,
+    longest: usize,
+    is_small: bool,
     focus: FocusHandle,
 }
 
@@ -26,8 +28,20 @@ impl TextField {
             label: label.into(),
             text: String::new(),
             composing: String::new(),
+            longest: LONGEST,
+            is_small: false,
             focus: cx.focus_handle(),
         }
+    }
+
+    pub fn holding(mut self, longest: usize) -> Self {
+        self.longest = longest;
+        self
+    }
+
+    pub fn small(mut self) -> Self {
+        self.is_small = true;
+        self
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -48,7 +62,7 @@ impl TextField {
         self.change(
             |field| {
                 field.composing.clear();
-                let room = LONGEST.saturating_sub(field.text.chars().count());
+                let room = field.longest.saturating_sub(field.text.chars().count());
                 let typed = text.chars().filter(|letter| !letter.is_control());
                 field.text.extend(typed.take(room));
             },
@@ -167,7 +181,7 @@ impl Render for TextField {
         let caret = div()
             .flex_shrink_0()
             .w(px(1.5))
-            .h(px(18.0))
+            .h(px(if self.is_small { 15.0 } else { 18.0 }))
             .when(is_focused, |caret| caret.bg(rgba(0x0a84ffff)));
         let border = if is_focused {
             rgba(0x0a84ffcc)
@@ -188,7 +202,7 @@ impl Render for TextField {
                 }),
             )
             .cursor(CursorStyle::IBeam)
-            .px(px(12.0))
+            .px(px(if self.is_small { 10.0 } else { 12.0 }))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -197,7 +211,7 @@ impl Render for TextField {
             .bg(rgba(0xffffff1a))
             .border_1()
             .border_color(border)
-            .text_size(px(15.0))
+            .text_size(px(if self.is_small { 13.0 } else { 15.0 }))
             .text_color(rgba(0xffffffff))
             .child(
                 canvas(

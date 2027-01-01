@@ -1,12 +1,14 @@
 use block2::RcBlock;
 use objc2::{MainThreadMarker, MainThreadOnly, available, rc::Retained, runtime::Bool};
 use objc2_app_kit::{
-    NSBezierPath, NSColor, NSGlassEffectView, NSImage, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
-    NSWindowOrderingMode, NSWorkspace,
+    NSBezierPath, NSColor, NSCursor, NSGlassEffectView, NSImage, NSScreen, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use crate::input::display_id;
 
 enum Material {
     Glass(Retained<NSGlassEffectView>),
@@ -75,6 +77,44 @@ impl RingBackdrop {
 pub fn stay_visible(window: &impl HasWindowHandle) {
     if let Some(window) = native_window(window) {
         window.setHidesOnDeactivate(false);
+    }
+}
+
+pub fn hide_native_frame(window: &impl HasWindowHandle) {
+    if let Some(window) = native_window(window) {
+        window.setHasShadow(false);
+    }
+}
+
+pub fn cover_screen(window: &impl HasWindowHandle, display: u32) {
+    let (Some(mtm), Some(window)) = (MainThreadMarker::new(), native_window(window)) else {
+        return;
+    };
+    let screen = NSScreen::screens(mtm)
+        .iter()
+        .find(|screen| display_id(screen) == Some(display));
+    if let Some(screen) = screen {
+        let view = window.firstResponder();
+        window.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
+        window.setHasShadow(false);
+        window.setHidesOnDeactivate(false);
+        window.setFrame_display(screen.frame(), true);
+        window.makeFirstResponder(view.as_deref());
+    }
+}
+
+pub struct HiddenCursor(());
+
+impl HiddenCursor {
+    pub fn hide() -> Self {
+        NSCursor::hide();
+        Self(())
+    }
+}
+
+impl Drop for HiddenCursor {
+    fn drop(&mut self) {
+        NSCursor::unhide();
     }
 }
 

@@ -1,0 +1,10 @@
+[test-groups]
+text-recognition = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = '''
+(package(nori-platform-macos) and test(/^(privacy|searchable|pdf_text|pdf_writer)::/))
+or (package(nori-tools) and test(/privacy::|searchable::|^pdf::/))
+or (package(nori-ui) and test(/^(privacy_editor|session)::/))
+'''
+test-group = "text-recognition"

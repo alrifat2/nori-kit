@@ -288,7 +288,7 @@ fn anonymous_colors(image: &CGImage) -> io::Result<CFRetained<CGColorSpace>> {
     standard.ok_or_else(|| io::ErrorKind::OutOfMemory.into())
 }
 
-fn failed(error: Retained<NSError>) -> io::Error {
+pub(crate) fn failed(error: Retained<NSError>) -> io::Error {
     io::Error::other(error.localizedDescription().to_string())
 }
 
@@ -297,7 +297,7 @@ fn contact_detector() -> io::Result<Retained<NSDataDetector>> {
     NSDataDetector::dataDetectorWithTypes_error(kinds.0).map_err(failed)
 }
 
-fn perform(image: &CGImage, requests: &[&VNRequest]) -> io::Result<()> {
+pub(crate) fn perform(image: &CGImage, requests: &[&VNRequest]) -> io::Result<()> {
     let handler = unsafe {
         VNImageRequestHandler::initWithCGImage_options(
             VNImageRequestHandler::alloc(),

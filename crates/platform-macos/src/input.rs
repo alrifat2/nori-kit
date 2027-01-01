@@ -44,6 +44,38 @@ pub struct CursorPosition {
     pub screen_height: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screen {
+    pub display_id: u32,
+    pub width: f64,
+    pub height: f64,
+}
+
+pub fn screens() -> Vec<Screen> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Vec::new();
+    };
+    let screens = NSScreen::screens(mtm);
+    let screens = screens.iter().filter_map(|screen| {
+        let size = screen.frame().size;
+        Some(Screen {
+            display_id: display_id(&screen)?,
+            width: size.width,
+            height: size.height,
+        })
+    });
+    screens.collect()
+}
+
+pub(crate) fn display_id(screen: &NSScreen) -> Option<u32> {
+    let number = screen
+        .deviceDescription()
+        .objectForKey(ns_string!("NSScreenNumber"))?
+        .downcast::<NSNumber>()
+        .ok()?;
+    Some(number.unsignedIntValue())
+}
+
 pub fn cursor_position() -> Option<CursorPosition> {
     let mtm = MainThreadMarker::new()?;
     let mouse = NSEvent::mouseLocation();
@@ -51,12 +83,7 @@ pub fn cursor_position() -> Option<CursorPosition> {
         .iter()
         .find(|screen| NSPointInRect(mouse, screen.frame()))
         .or_else(|| NSScreen::mainScreen(mtm))?;
-    let display_id = screen
-        .deviceDescription()
-        .objectForKey(ns_string!("NSScreenNumber"))?
-        .downcast::<NSNumber>()
-        .ok()?
-        .unsignedIntValue();
+    let display_id = display_id(&screen)?;
     let frame = screen.frame();
     Some(CursorPosition {
         display_id,
